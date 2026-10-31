@@ -657,6 +657,8 @@ const SessionRow: React.FC<{
       : null;
   // Tracked events of every stage of the attempt.
   const eventCounts = sumEventCounts(group.sessions.map((s) => s.eventCounts));
+  const supervisorFlagCount =
+    group.currentSession.supervisorFlags?.length ?? 0;
 
   return (
     <ButtonBase
@@ -719,6 +721,7 @@ const SessionRow: React.FC<{
         >
           {group.isCompleted ? "Completed" : stageBadge ? `${stageBadge} · In progress` : "In progress"}
           {group.isCompleted && stageBadge ? ` · ${stageBadge}` : ""}
+          {supervisorFlagCount > 0 ? ` · 🚩${supervisorFlagCount}` : ""}
           {" · "}
           {totalMessages} msg
           {scoreSummary ? ` · ${scoreSummary}` : ""}
