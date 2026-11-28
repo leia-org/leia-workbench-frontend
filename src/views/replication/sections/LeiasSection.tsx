@@ -11,6 +11,8 @@ import {
   Select,
   Stack,
   Switch,
+  ToggleButton,
+  ToggleButtonGroup,
   Typography,
   IconButton,
 } from "@mui/material";
@@ -32,17 +34,32 @@ import {
   buildLeiaInfographicPaths,
   buildStoredImageCandidateSources,
 } from "../../../lib/avatar";
-import type { ReplicationData, ReplicationLeia } from "../types";
-import { getDependentStagesForSubmittedSolution } from "../stageOutputs";
+import type {
+  EvaluationMode,
+  LeiaPreviousStageViewUpdate,
+  PreviousStageViewAvailability,
+  ReplicationData,
+  ReplicationLeia,
+  StagePreviousConversationConfig,
+  StagePreviousResourceConfig,
+} from "../types";
+import {
+  getDependentStagesForSubmittedSolution,
+  getEffectiveLeiaPreviousResourceConfig,
+  rubricRequiresSubmittedSolution,
+  stageHasAskSolutionEnabled,
+} from "../stageOutputs";
 import type { ApiKey } from "../../../models/ApiKeys";
 import openAiIcon from "../../../assets/providers/openai.svg";
 import geminiIcon from "../../../assets/providers/gemini.svg";
 import ollamaIcon from "../../../assets/providers/ollama.svg";
+import almaIcon from "../../../assets/providers/alma.svg";
 
 const providerIcons: Record<string, string> = {
   openai: openAiIcon,
   gemini: geminiIcon,
   ollama: ollamaIcon,
+  alma: almaIcon,
 };
 
 const VOICE_OPTIONS: Array<{ value: string; label: string; gender: string }> = [
@@ -125,7 +142,16 @@ interface LeiasSectionProps {
   onLeiaUpdate: (idx: number) => Promise<boolean>;
   onToggleAskSolution: (idx: number) => Promise<void>;
   onToggleEvaluateSolution: (idx: number) => Promise<void>;
+  onUpdateEvaluationMode?: (idx: number, mode: EvaluationMode) => Promise<void>;
   onToggleShowSolution: (idx: number) => Promise<void>;
+  onUpdateStagePreviousConversation?: (
+    stageId: string,
+    config: StagePreviousConversationConfig,
+  ) => Promise<void>;
+  onUpdateLeiaPreviousStageView?: (
+    leiaId: string,
+    payload: LeiaPreviousStageViewUpdate,
+  ) => Promise<void>;
   onStartTestSession: (replicationId: string) => void;
   startingSessionLeiaId: string | null;
   // Campos inválidos por Leia (clave: leiaId) devueltos por el backend.
@@ -226,18 +252,33 @@ interface LeiaEditorProps {
   stageIsMulti: boolean;
   isSecondaryMultiActor: boolean;
   problemLeiaName?: string;
+  stages?: ReplicationData["experiment"]["stages"];
+  stageIndex: number;
+  stageEntries: ReplicationLeia[];
+  experiment: ReplicationData["experiment"];
+  allLeias: ReplicationLeia[];
   item: ReplicationLeia;
   serverItem: ReplicationLeia;
   apiKeys: ApiKey[];
   apiKeyProvidersMapped: Record<string, string[]>;
   providerProviderModuleMap: Record<string, string>;
   userRole?: string;
+  onLeiaSelect: (leiaId: string) => void;
   onLocalLeiaChange: (idx: number, key: string, value: unknown) => void;
   onLocalLeiaReset: (idx: number) => void;
   onLeiaUpdate: (idx: number) => Promise<boolean>;
   onToggleAskSolution: (idx: number) => Promise<void>;
   onToggleEvaluateSolution: (idx: number) => Promise<void>;
+  onUpdateEvaluationMode?: (idx: number, mode: EvaluationMode) => Promise<void>;
   onToggleShowSolution: (idx: number) => Promise<void>;
+  onUpdateStagePreviousConversation?: (
+    stageId: string,
+    config: StagePreviousConversationConfig,
+  ) => Promise<void>;
+  onUpdateLeiaPreviousStageView?: (
+    leiaId: string,
+    payload: LeiaPreviousStageViewUpdate,
+  ) => Promise<void>;
   pronouns: string | undefined;
   solutionRequiredByStages: number[];
   // Campos que el backend marcó como inválidos para esta Leia.
@@ -249,18 +290,27 @@ const LeiaEditor: React.FC<LeiaEditorProps> = ({
   stageIsMulti,
   isSecondaryMultiActor,
   problemLeiaName,
+  stages,
+  stageIndex,
+  stageEntries,
+  experiment,
+  allLeias,
   item,
   serverItem,
   apiKeys,
   apiKeyProvidersMapped,
   providerProviderModuleMap,
   userRole,
+  onLeiaSelect,
   onLocalLeiaChange,
   onLocalLeiaReset,
   onLeiaUpdate,
   onToggleAskSolution,
   onToggleEvaluateSolution,
+  onUpdateEvaluationMode,
   onToggleShowSolution,
+  onUpdateStagePreviousConversation,
+  onUpdateLeiaPreviousStageView,
   pronouns,
   solutionRequiredByStages,
   invalidFields,
@@ -268,6 +318,8 @@ const LeiaEditor: React.FC<LeiaEditorProps> = ({
   const [showAllVoices, setShowAllVoices] = useState(false);
   const [contentOpen, setContentOpen] = useState(false);
   const [audioPreviewPlaying, setAudioPreviewPlaying] = useState(false);
+  const [updatingPreviousConversation, setUpdatingPreviousConversation] =
+    useState(false);
   const [studentInfographicAvailable, setStudentInfographicAvailable] =
     useState<boolean | null>(null);
   const [solutionInfographicAvailable, setSolutionInfographicAvailable] =
@@ -485,119 +537,881 @@ const LeiaEditor: React.FC<LeiaEditorProps> = ({
       </Typography>
 
       <SectionLabel>Conversation</SectionLabel>
-      <FieldRow
-        label="Ask for student solution"
-        helper="Student writes a solution at the end."
-      >
-        <Stack direction="row" alignItems="center" gap={1.5} flexWrap="wrap">
-          <Switch
-            size="small"
-            checked={item.configuration.askSolution}
-            disabled={
-              isSecondaryMultiActor ||
-              (solutionRequiredByStages.length > 0 && item.configuration.askSolution)
-            }
-            onChange={() => onToggleAskSolution(idx)}
-          />
-          {isSecondaryMultiActor ? (
-            <Typography variant="caption" sx={{ color: "text.secondary" }}>
-              Managed on the shared problem LEIA{problemLeiaName ? ` (${problemLeiaName})` : ""}.
-            </Typography>
-          ) : (
-            solutionRequiredByStages.length > 0 && (
-              <Typography variant="caption" sx={{ color: "text.secondary" }}>
-                {item.configuration.askSolution ? "Locked" : "Required"} because{" "}
-                {solutionRequiredByStages.map((n) => `Stage ${n}`).join(", ")}{" "}
-                {solutionRequiredByStages.length === 1 ? "uses" : "use"} this stage&apos;s submitted solution.
-              </Typography>
-            )
-          )}
-        </Stack>
-      </FieldRow>
-      <FieldRow
-        label="Automatic evaluation"
-        helper="Run automatic evaluation against the solution."
-      >
-        {(() => {
-          const hasReferenceSolution = Boolean(
-            typeof item.leia.spec?.problem?.spec?.solution === "string" &&
-              item.leia.spec.problem.spec.solution.trim()
-          );
-          return (
-            <Stack direction="row" alignItems="center" gap={1.5} flexWrap="wrap">
-              <Switch
-                size="small"
-                checked={item.configuration.evaluateSolution}
-                disabled={
-                  isSecondaryMultiActor ||
-                  (!hasReferenceSolution && !item.configuration.evaluateSolution)
-                }
-                onChange={() => onToggleEvaluateSolution(idx)}
-              />
-              {isSecondaryMultiActor ? (
-                <Typography variant="caption" sx={{ color: "text.secondary" }}>
-                  Managed on the shared problem LEIA{problemLeiaName ? ` (${problemLeiaName})` : ""}.
-                </Typography>
-              ) : (
-                !hasReferenceSolution && (
-                  <Typography variant="caption" sx={{ color: "text.secondary" }}>
-                    Add a reference solution in Designer to enable automatic evaluation.
-                  </Typography>
-                )
-              )}
-            </Stack>
-          );
-        })()}
-      </FieldRow>
+      {(() => {
+        const hasReferenceSolution = Boolean(
+          typeof item.leia.spec?.problem?.spec?.solution === "string" &&
+            item.leia.spec.problem.spec.solution.trim()
+        );
+        const hasRubric = Boolean(
+          Array.isArray(item.leia.spec?.rubric?.spec?.sections) &&
+            item.leia.spec.rubric.spec.sections.length > 0
+        );
+        const evaluationMode: EvaluationMode =
+          item.configuration.evaluationMode ??
+          (item.configuration.evaluateSolution ? "classic" : "none");
+        const rubricNeedsSolution = rubricRequiresSubmittedSolution(item.leia);
+        const askSolutionLockedByRubric =
+          evaluationMode === "rubric" &&
+          rubricNeedsSolution &&
+          Boolean(item.configuration.askSolution);
+        const canShowResults =
+          hasReferenceSolution || evaluationMode === "rubric";
+        const showEvaluationOnly =
+          evaluationMode === "rubric" && !item.configuration.askSolution;
+        const showSolutionChecked =
+          canShowResults &&
+          (Boolean(item.configuration.askSolution) ||
+            evaluationMode === "rubric") &&
+          item.configuration.showSolution !== false;
 
-      <FieldRow
-        label="Show solution & evaluation"
-        helper="Show the reference solution and evaluation feedback to the student after submitting."
-      >
-        {(() => {
-          const hasReferenceSolution = Boolean(
-            typeof item.leia.spec?.problem?.spec?.solution === "string" &&
-              item.leia.spec.problem.spec.solution.trim()
-          );
-          const showSolutionChecked =
-            hasReferenceSolution &&
-            Boolean(item.configuration.askSolution) &&
-            item.configuration.showSolution !== false;
-          return (
-            <Stack direction="row" alignItems="center" gap={1.5} flexWrap="wrap">
-              <Switch
-                size="small"
-                checked={showSolutionChecked}
-                disabled={
-                  isSecondaryMultiActor ||
-                  (!hasReferenceSolution && !showSolutionChecked)
-                }
-                onChange={() => onToggleShowSolution(idx)}
-              />
-              {isSecondaryMultiActor ? (
-                <Typography variant="caption" sx={{ color: "text.secondary" }}>
-                  Managed on the shared problem LEIA{problemLeiaName ? ` (${problemLeiaName})` : ""}.
-                </Typography>
-              ) : !hasReferenceSolution ? (
-                <Typography variant="caption" sx={{ color: "text.secondary" }}>
-                  Add a reference solution in Designer to show results to students.
-                </Typography>
-              ) : !showSolutionChecked && item.configuration.evaluateSolution ? (
-                <Typography variant="caption" sx={{ color: "text.secondary" }}>
-                  Automatic evaluation will still run and be saved for instructors, hidden from students.
-                </Typography>
-              ) : (
-                solutionRequiredByStages.length > 0 && showSolutionChecked && (
-                  <Typography variant="caption" sx={{ color: "warning.main" }}>
-                    {solutionRequiredByStages.map((n) => `Stage ${n}`).join(", ")}{" "}
-                    {solutionRequiredByStages.length === 1 ? "uses" : "use"} this stage&apos;s submitted solution; showing the reference solution or evaluation may reveal the answer early.
+        return (
+          <>
+            <FieldRow
+              label="Ask for student solution"
+              helper="Student writes a solution at the end."
+            >
+              <Stack direction="row" alignItems="center" gap={1.5} flexWrap="wrap">
+                <Switch
+                  size="small"
+                  checked={item.configuration.askSolution}
+                  disabled={
+                    isSecondaryMultiActor ||
+                    (solutionRequiredByStages.length > 0 &&
+                      item.configuration.askSolution) ||
+                    askSolutionLockedByRubric
+                  }
+                  onChange={() => onToggleAskSolution(idx)}
+                />
+                {isSecondaryMultiActor ? (
+                  <Typography variant="caption" sx={{ color: "text.secondary" }}>
+                    Managed on the shared problem LEIA{problemLeiaName ? ` (${problemLeiaName})` : ""}.
                   </Typography>
-                )
-              )}
-            </Stack>
+                ) : solutionRequiredByStages.length > 0 ? (
+                  <Typography variant="caption" sx={{ color: "text.secondary" }}>
+                    {item.configuration.askSolution ? "Locked" : "Required"} because{" "}
+                    {solutionRequiredByStages.map((n) => `Stage ${n}`).join(", ")}{" "}
+                    {solutionRequiredByStages.length === 1 ? "uses" : "use"} this stage&apos;s submitted solution.
+                  </Typography>
+                ) : (
+                  askSolutionLockedByRubric && (
+                    <Typography variant="caption" sx={{ color: "text.secondary" }}>
+                      Locked because the rubric evaluation prompt references{" "}
+                      {"{{currentStage.outputs.submitedSolution}}"}.
+                    </Typography>
+                  )
+                )}
+              </Stack>
+            </FieldRow>
+
+            <FieldRow
+              label="Automatic evaluation"
+              helper="Choose whether to evaluate automatically using the reference solution (Classic) or the structured Rubric."
+            >
+              <Stack direction="column" alignItems="flex-start" gap={0.75}>
+                <ToggleButtonGroup
+                  size="small"
+                  exclusive
+                  value={evaluationMode}
+                  aria-label="Automatic evaluation mode"
+                  onChange={(_, nextMode: EvaluationMode | null) => {
+                    if (!nextMode || nextMode === evaluationMode) return;
+                    if (onUpdateEvaluationMode) {
+                      void onUpdateEvaluationMode(idx, nextMode);
+                    } else if (nextMode === "classic" || nextMode === "none") {
+                      void onToggleEvaluateSolution(idx);
+                    }
+                  }}
+                >
+                  <ToggleButton
+                    value="none"
+                    disabled={isSecondaryMultiActor}
+                    sx={{ textTransform: "none", fontSize: 12, px: 1.5 }}
+                  >
+                    Off
+                  </ToggleButton>
+                  <ToggleButton
+                    value="classic"
+                    disabled={
+                      isSecondaryMultiActor ||
+                      (!hasReferenceSolution && evaluationMode !== "classic")
+                    }
+                    sx={{ textTransform: "none", fontSize: 12, px: 1.5 }}
+                  >
+                    Classic
+                  </ToggleButton>
+                  <ToggleButton
+                    value="rubric"
+                    disabled={
+                      isSecondaryMultiActor ||
+                      (!hasRubric && evaluationMode !== "rubric")
+                    }
+                    sx={{ textTransform: "none", fontSize: 12, px: 1.5 }}
+                  >
+                    Rubric
+                  </ToggleButton>
+                </ToggleButtonGroup>
+                {isSecondaryMultiActor ? (
+                  <Typography variant="caption" sx={{ color: "text.secondary" }}>
+                    Managed on the shared problem LEIA{problemLeiaName ? ` (${problemLeiaName})` : ""}.
+                  </Typography>
+                ) : !hasReferenceSolution && !hasRubric ? (
+                  <Typography variant="caption" sx={{ color: "text.secondary" }}>
+                    Add a reference solution or evaluation rubric in Designer to enable automatic evaluation.
+                  </Typography>
+                ) : (
+                  <Stack spacing={0.25}>
+                    {!hasReferenceSolution && (
+                      <Typography variant="caption" sx={{ color: "text.secondary" }}>
+                        Classic evaluation requires a reference solution in Designer.
+                      </Typography>
+                    )}
+                    {!hasRubric && (
+                      <Typography variant="caption" sx={{ color: "text.secondary" }}>
+                        Rubric evaluation requires an evaluation rubric in Designer.
+                      </Typography>
+                    )}
+                    {evaluationMode === "rubric" &&
+                      !item.configuration.askSolution &&
+                      !rubricNeedsSolution && (
+                        <Typography variant="caption" sx={{ color: "text.secondary" }}>
+                          Evaluates the conversation using the rubric when the student finishes.
+                        </Typography>
+                      )}
+                  </Stack>
+                )}
+              </Stack>
+            </FieldRow>
+
+            <FieldRow
+              label={
+                showEvaluationOnly
+                  ? "Show evaluation"
+                  : "Show solution & evaluation"
+              }
+              helper={
+                showEvaluationOnly
+                  ? "Show the rubric evaluation feedback to the student after finishing."
+                  : "Show the reference solution and evaluation feedback to the student after submitting."
+              }
+            >
+              <Stack direction="row" alignItems="center" gap={1.5} flexWrap="wrap">
+                <Switch
+                  size="small"
+                  checked={showSolutionChecked}
+                  disabled={
+                    isSecondaryMultiActor ||
+                    (!canShowResults && !showSolutionChecked)
+                  }
+                  onChange={() => onToggleShowSolution(idx)}
+                />
+                {isSecondaryMultiActor ? (
+                  <Typography variant="caption" sx={{ color: "text.secondary" }}>
+                    Managed on the shared problem LEIA{problemLeiaName ? ` (${problemLeiaName})` : ""}.
+                  </Typography>
+                ) : !canShowResults ? (
+                  <Typography variant="caption" sx={{ color: "text.secondary" }}>
+                    Add a reference solution or enable rubric evaluation to show results to students.
+                  </Typography>
+                ) : !showSolutionChecked && evaluationMode !== "none" ? (
+                  <Typography variant="caption" sx={{ color: "text.secondary" }}>
+                    Automatic evaluation will still run and be saved for instructors, hidden from students.
+                  </Typography>
+                ) : (
+                  solutionRequiredByStages.length > 0 &&
+                  showSolutionChecked && (
+                    <Typography variant="caption" sx={{ color: "warning.main" }}>
+                      {solutionRequiredByStages.map((n) => `Stage ${n}`).join(", ")}{" "}
+                      {solutionRequiredByStages.length === 1 ? "uses" : "use"} this stage&apos;s submitted solution; showing the reference solution or evaluation may reveal the answer early.
+                    </Typography>
+                  )
+                )}
+              </Stack>
+            </FieldRow>
+          </>
+        );
+      })()}
+
+      {stages && stageIndex > 0 && (() => {
+        const currentStage = stages[stageIndex];
+        if (!currentStage) return null;
+        const earlierStages = stages.slice(0, stageIndex);
+        const defaultSourceStageId =
+          earlierStages[earlierStages.length - 1]?.id ?? null;
+        const eligibleSolutionStages = earlierStages.filter((earlierStage) =>
+          stageHasAskSolutionEnabled(experiment, earlierStage.id),
+        );
+
+        type VisibilityMode = "off" | PreviousStageViewAvailability;
+
+        const isEarlierStageId = (
+          stageId: string | null | undefined,
+        ): stageId is string =>
+          Boolean(stageId && earlierStages.some((s) => s.id === stageId));
+
+        const resolveLeiaViewState = (targetLeia: ReplicationLeia) => {
+          const convConfig = getEffectiveLeiaPreviousResourceConfig(
+            experiment,
+            currentStage.id,
+            targetLeia,
+            "previousConversation",
           );
-        })()}
-      </FieldRow>
+          const solConfig = getEffectiveLeiaPreviousResourceConfig(
+            experiment,
+            currentStage.id,
+            targetLeia,
+            "previousSubmittedSolution",
+          );
+          const normalizeAvailability = (
+            value: PreviousStageViewAvailability | undefined,
+          ): PreviousStageViewAvailability =>
+            value === "chat" || value === "editor" || value === "both"
+              ? value
+              : "both";
+          const convAvailability = normalizeAvailability(
+            convConfig?.availability,
+          );
+          const solAvailability = normalizeAvailability(
+            solConfig?.availability,
+          );
+          const convMode: VisibilityMode = convConfig?.enabled
+            ? convAvailability
+            : "off";
+          const solMode: VisibilityMode = solConfig?.enabled
+            ? solAvailability
+            : "off";
+
+          const sourceStageId =
+            (convConfig?.enabled && isEarlierStageId(convConfig.sourceStageId)
+              ? convConfig.sourceStageId
+              : null) ??
+            (solConfig?.enabled && isEarlierStageId(solConfig.sourceStageId)
+              ? solConfig.sourceStageId
+              : null) ??
+            (isEarlierStageId(convConfig?.sourceStageId)
+              ? convConfig.sourceStageId
+              : null) ??
+            (isEarlierStageId(solConfig?.sourceStageId)
+              ? solConfig.sourceStageId
+              : null) ??
+            defaultSourceStageId;
+
+          return {
+            sourceStageId,
+            conv: {
+              config: convConfig,
+              mode: convMode,
+              availability: convAvailability,
+            },
+            sol: {
+              config: solConfig,
+              mode: solMode,
+              availability: solAvailability,
+            },
+          };
+        };
+
+        const currentView = resolveLeiaViewState(item);
+        const selectedSourceStageIndex = currentView.sourceStageId
+          ? earlierStages.findIndex((s) => s.id === currentView.sourceStageId)
+          : -1;
+        const selectedSourceHasAskSolution = stageHasAskSolutionEnabled(
+          experiment,
+          currentView.sourceStageId ?? undefined,
+        );
+
+        const canEditPreviousStageView = Boolean(
+          onUpdateLeiaPreviousStageView || onUpdateStagePreviousConversation,
+        );
+
+        const applyLeiaPreviousStageView = async (
+          targetLeiaId: string,
+          payload: LeiaPreviousStageViewUpdate,
+        ) => {
+          if (onUpdateLeiaPreviousStageView) {
+            setUpdatingPreviousConversation(true);
+            try {
+              await onUpdateLeiaPreviousStageView(targetLeiaId, payload);
+            } finally {
+              setUpdatingPreviousConversation(false);
+            }
+            return;
+          }
+          if (
+            onUpdateStagePreviousConversation &&
+            payload.previousConversation
+          ) {
+            setUpdatingPreviousConversation(true);
+            try {
+              await onUpdateStagePreviousConversation(
+                currentStage.id,
+                payload.previousConversation,
+              );
+            } finally {
+              setUpdatingPreviousConversation(false);
+            }
+          }
+        };
+
+        const buildResourcePayload = (
+          nextMode: VisibilityMode,
+          currentAvailability: PreviousStageViewAvailability,
+          sourceStageId: string | null,
+        ): StagePreviousResourceConfig => ({
+          enabled: nextMode !== "off",
+          sourceStageId,
+          availability: nextMode === "off" ? currentAvailability : nextMode,
+        });
+
+        const buildSharedSourceUpdate = (
+          viewState: ReturnType<typeof resolveLeiaViewState>,
+          nextSourceStageId: string,
+        ): LeiaPreviousStageViewUpdate => {
+          const nextHasAsk = stageHasAskSolutionEnabled(
+            experiment,
+            nextSourceStageId,
+          );
+          const nextSolMode: VisibilityMode =
+            viewState.sol.mode !== "off" && !nextHasAsk
+              ? "off"
+              : viewState.sol.mode;
+          return {
+            previousConversation: buildResourcePayload(
+              viewState.conv.mode,
+              viewState.conv.availability,
+              nextSourceStageId,
+            ),
+            previousSubmittedSolution: buildResourcePayload(
+              nextSolMode,
+              viewState.sol.availability,
+              nextSourceStageId,
+            ),
+          };
+        };
+
+        const formatStageOptionLabel = (
+          earlierStageId: string,
+          earlierIdx: number,
+        ) => {
+          const names = allLeias
+            .filter((entry) => entry.stageId === earlierStageId)
+            .map((entry) => entry.leia?.metadata?.name)
+            .filter((name): name is string => Boolean(name && name.trim()));
+          return names.length > 0
+            ? `Stage ${earlierIdx + 1} · ${names.join(", ")}`
+            : `Stage ${earlierIdx + 1}`;
+        };
+
+        const showVariabilityMatrix =
+          !stageIsMulti &&
+          stageEntries.length > 1 &&
+          Boolean(onUpdateLeiaPreviousStageView);
+
+        const currentAskSolutionOff = !item.configuration.askSolution;
+
+        return (
+          <>
+            <SectionLabel>
+              Stage {stageIndex + 1} · Previous stage buttons
+            </SectionLabel>
+            <Typography
+              variant="caption"
+              sx={{ display: "block", color: "text.secondary", mb: 1 }}
+            >
+              {stageIsMulti
+                ? `Applies to Stage ${stageIndex + 1} (managed on the shared problem LEIA${problemLeiaName ? `, ${problemLeiaName}` : ""}).`
+                : stageEntries.length > 1
+                  ? `Configured per LEIA so you can vary visibility across LEIAs in Stage ${stageIndex + 1}.`
+                  : `Show earlier stage references next to Notes during Stage ${stageIndex + 1}.`}
+            </Typography>
+
+            <FieldRow
+              label="Source stage"
+              helper="Earlier stage shared by both the Conversation and Submitted solution buttons."
+            >
+              <Stack direction="column" alignItems="flex-start" gap={0.75}>
+                <FormControl size="small" sx={{ minWidth: 240 }}>
+                  <Select
+                    value={currentView.sourceStageId ?? ""}
+                    disabled={
+                      isSecondaryMultiActor ||
+                      updatingPreviousConversation ||
+                      !canEditPreviousStageView
+                    }
+                    SelectDisplayProps={{
+                      "aria-label": "Previous stage source",
+                    }}
+                    onChange={(e) => {
+                      const nextSourceId = e.target.value;
+                      if (
+                        !nextSourceId ||
+                        nextSourceId === currentView.sourceStageId
+                      ) {
+                        return;
+                      }
+                      void applyLeiaPreviousStageView(
+                        item.id,
+                        buildSharedSourceUpdate(currentView, nextSourceId),
+                      );
+                    }}
+                    sx={{ fontSize: 13 }}
+                  >
+                    {earlierStages.map((earlierStage, earlierIdx) => {
+                      const hasAsk = stageHasAskSolutionEnabled(
+                        experiment,
+                        earlierStage.id,
+                      );
+                      return (
+                        <MenuItem
+                          key={earlierStage.id}
+                          value={earlierStage.id}
+                          sx={{ fontSize: 13 }}
+                        >
+                          {formatStageOptionLabel(earlierStage.id, earlierIdx)}
+                          {!hasAsk ? " (no student solution)" : ""}
+                        </MenuItem>
+                      );
+                    })}
+                  </Select>
+                </FormControl>
+                {isSecondaryMultiActor && (
+                  <Typography variant="caption" sx={{ color: "text.secondary" }}>
+                    Managed on the shared problem LEIA
+                    {problemLeiaName ? ` (${problemLeiaName})` : ""}.
+                  </Typography>
+                )}
+              </Stack>
+            </FieldRow>
+
+            <FieldRow
+              label="Conversation button"
+              helper="Let students consult their conversation from the selected earlier stage."
+            >
+              <Stack direction="column" alignItems="flex-start" gap={0.75}>
+                <ToggleButtonGroup
+                  size="small"
+                  exclusive
+                  value={currentView.conv.mode}
+                  aria-label="Conversation button availability"
+                  onChange={(_, nextMode: VisibilityMode | null) => {
+                    if (!nextMode || nextMode === currentView.conv.mode) return;
+                    void applyLeiaPreviousStageView(item.id, {
+                      previousConversation: buildResourcePayload(
+                        nextMode,
+                        currentView.conv.availability,
+                        currentView.sourceStageId,
+                      ),
+                    });
+                  }}
+                >
+                  <ToggleButton
+                    value="off"
+                    disabled={
+                      isSecondaryMultiActor ||
+                      updatingPreviousConversation ||
+                      !canEditPreviousStageView
+                    }
+                    sx={{ textTransform: "none", fontSize: 12, px: 1.5 }}
+                  >
+                    Off
+                  </ToggleButton>
+                  <ToggleButton
+                    value="chat"
+                    disabled={
+                      isSecondaryMultiActor ||
+                      updatingPreviousConversation ||
+                      !canEditPreviousStageView
+                    }
+                    sx={{ textTransform: "none", fontSize: 12, px: 1.5 }}
+                  >
+                    Chat
+                  </ToggleButton>
+                  <ToggleButton
+                    value="editor"
+                    disabled={
+                      isSecondaryMultiActor ||
+                      updatingPreviousConversation ||
+                      !canEditPreviousStageView
+                    }
+                    sx={{ textTransform: "none", fontSize: 12, px: 1.5 }}
+                  >
+                    Editor
+                  </ToggleButton>
+                  <ToggleButton
+                    value="both"
+                    disabled={
+                      isSecondaryMultiActor ||
+                      updatingPreviousConversation ||
+                      !canEditPreviousStageView
+                    }
+                    sx={{ textTransform: "none", fontSize: 12, px: 1.5 }}
+                  >
+                    Chat &amp; Editor
+                  </ToggleButton>
+                </ToggleButtonGroup>
+
+                {isSecondaryMultiActor ? (
+                  <Typography variant="caption" sx={{ color: "text.secondary" }}>
+                    Managed on the shared problem LEIA
+                    {problemLeiaName ? ` (${problemLeiaName})` : ""}.
+                  </Typography>
+                ) : (
+                  currentAskSolutionOff &&
+                  (currentView.conv.mode === "editor" ||
+                    currentView.conv.mode === "both") && (
+                    <Typography variant="caption" sx={{ color: "warning.main" }}>
+                      Editor is only shown when &quot;Ask for student solution&quot; is enabled for this LEIA.
+                    </Typography>
+                  )
+                )}
+              </Stack>
+            </FieldRow>
+
+            <FieldRow
+              label="Submitted solution button"
+              helper="Let students consult the solution they submitted in the selected earlier stage."
+            >
+              <Stack direction="column" alignItems="flex-start" gap={0.75}>
+                <ToggleButtonGroup
+                  size="small"
+                  exclusive
+                  value={currentView.sol.mode}
+                  aria-label="Submitted solution button availability"
+                  onChange={(_, nextMode: VisibilityMode | null) => {
+                    if (!nextMode || nextMode === currentView.sol.mode) return;
+                    void applyLeiaPreviousStageView(item.id, {
+                      previousSubmittedSolution: buildResourcePayload(
+                        nextMode,
+                        currentView.sol.availability,
+                        currentView.sourceStageId,
+                      ),
+                    });
+                  }}
+                >
+                  <ToggleButton
+                    value="off"
+                    disabled={
+                      isSecondaryMultiActor ||
+                      updatingPreviousConversation ||
+                      !onUpdateLeiaPreviousStageView
+                    }
+                    sx={{ textTransform: "none", fontSize: 12, px: 1.5 }}
+                  >
+                    Off
+                  </ToggleButton>
+                  <ToggleButton
+                    value="chat"
+                    disabled={
+                      isSecondaryMultiActor ||
+                      updatingPreviousConversation ||
+                      !onUpdateLeiaPreviousStageView ||
+                      (!selectedSourceHasAskSolution &&
+                        currentView.sol.mode === "off")
+                    }
+                    sx={{ textTransform: "none", fontSize: 12, px: 1.5 }}
+                  >
+                    Chat
+                  </ToggleButton>
+                  <ToggleButton
+                    value="editor"
+                    disabled={
+                      isSecondaryMultiActor ||
+                      updatingPreviousConversation ||
+                      !onUpdateLeiaPreviousStageView ||
+                      (!selectedSourceHasAskSolution &&
+                        currentView.sol.mode === "off")
+                    }
+                    sx={{ textTransform: "none", fontSize: 12, px: 1.5 }}
+                  >
+                    Editor
+                  </ToggleButton>
+                  <ToggleButton
+                    value="both"
+                    disabled={
+                      isSecondaryMultiActor ||
+                      updatingPreviousConversation ||
+                      !onUpdateLeiaPreviousStageView ||
+                      (!selectedSourceHasAskSolution &&
+                        currentView.sol.mode === "off")
+                    }
+                    sx={{ textTransform: "none", fontSize: 12, px: 1.5 }}
+                  >
+                    Chat &amp; Editor
+                  </ToggleButton>
+                </ToggleButtonGroup>
+
+                {isSecondaryMultiActor ? (
+                  <Typography variant="caption" sx={{ color: "text.secondary" }}>
+                    Managed on the shared problem LEIA
+                    {problemLeiaName ? ` (${problemLeiaName})` : ""}.
+                  </Typography>
+                ) : !selectedSourceHasAskSolution ? (
+                  <Typography variant="caption" sx={{ color: "text.secondary" }}>
+                    {eligibleSolutionStages.length === 0
+                      ? 'Enable "Ask for student solution" on an earlier stage to show its submitted solution.'
+                      : `Stage ${selectedSourceStageIndex + 1} has "Ask for student solution" off. Select another source stage above or enable it in Stage ${selectedSourceStageIndex + 1}.`}
+                  </Typography>
+                ) : (
+                  currentAskSolutionOff &&
+                  (currentView.sol.mode === "editor" ||
+                    currentView.sol.mode === "both") && (
+                    <Typography variant="caption" sx={{ color: "warning.main" }}>
+                      Editor is only shown when &quot;Ask for student solution&quot; is enabled for this LEIA.
+                    </Typography>
+                  )
+                )}
+              </Stack>
+            </FieldRow>
+
+            {showVariabilityMatrix && (
+              <Box
+                sx={{
+                  mt: 1.5,
+                  mb: 1,
+                  p: 1.5,
+                  border: "1px solid",
+                  borderColor: "divider",
+                  borderRadius: 1.5,
+                  bgcolor: "surfaces.subtle",
+                }}
+              >
+                <Stack
+                  direction={{ xs: "column", sm: "row" }}
+                  justifyContent="space-between"
+                  alignItems={{ sm: "center" }}
+                  gap={1}
+                  sx={{ mb: 1.25 }}
+                >
+                  <Box>
+                    <Typography sx={{ fontSize: 13, fontWeight: 600 }}>
+                      Stage {stageIndex + 1} variability
+                    </Typography>
+                    <Typography
+                      variant="caption"
+                      sx={{ color: "text.secondary", display: "block" }}
+                    >
+                      Compare and adjust both buttons across every LEIA in this stage.
+                    </Typography>
+                  </Box>
+                  <Button
+                    size="small"
+                    variant="outlined"
+                    color="inherit"
+                    disabled={updatingPreviousConversation}
+                    onClick={() => {
+                      void applyLeiaPreviousStageView(item.id, {
+                        previousConversation: buildResourcePayload(
+                          currentView.conv.mode,
+                          currentView.conv.availability,
+                          currentView.sourceStageId,
+                        ),
+                        previousSubmittedSolution: buildResourcePayload(
+                          currentView.sol.mode,
+                          currentView.sol.availability,
+                          currentView.sourceStageId,
+                        ),
+                        applyToStage: true,
+                      });
+                    }}
+                    sx={{
+                      borderColor: "divider",
+                      color: "text.primary",
+                      textTransform: "none",
+                      fontSize: 12,
+                      flexShrink: 0,
+                    }}
+                  >
+                    Apply current to all in Stage {stageIndex + 1}
+                  </Button>
+                </Stack>
+
+                <Stack spacing={0.75}>
+                  {stageEntries.map((entry) => {
+                    const entryView = resolveLeiaViewState(entry);
+                    const entrySourceHasAsk = stageHasAskSolutionEnabled(
+                      experiment,
+                      entryView.sourceStageId ?? undefined,
+                    );
+                    const isCurrent = entry.id === item.id;
+                    return (
+                      <Box
+                        key={entry.id}
+                        sx={{
+                          display: "grid",
+                          gridTemplateColumns: {
+                            xs: "1fr",
+                            sm:
+                              earlierStages.length > 1
+                                ? "minmax(120px, 1fr) 96px 132px 140px"
+                                : "minmax(140px, 1fr) 150px 150px",
+                          },
+                          alignItems: "center",
+                          gap: 1,
+                          px: 1.25,
+                          py: 0.75,
+                          borderRadius: 1,
+                          bgcolor: isCurrent ? "background.paper" : "transparent",
+                          border: "1px solid",
+                          borderColor: isCurrent ? "primary.light" : "divider",
+                        }}
+                      >
+                        <Stack
+                          direction="row"
+                          alignItems="center"
+                          gap={0.75}
+                          sx={{ minWidth: 0 }}
+                        >
+                          <MuiLink
+                            component="button"
+                            type="button"
+                            underline="hover"
+                            onClick={() => onLeiaSelect(entry.id)}
+                            sx={{
+                              fontSize: 13,
+                              fontWeight: isCurrent ? 600 : 500,
+                              color: "text.primary",
+                              textAlign: "left",
+                              overflow: "hidden",
+                              textOverflow: "ellipsis",
+                              whiteSpace: "nowrap",
+                            }}
+                          >
+                            {entry.leia.metadata.name}
+                          </MuiLink>
+                          {isCurrent && (
+                            <Typography
+                              variant="caption"
+                              sx={{
+                                color: "primary.main",
+                                fontWeight: 600,
+                                flexShrink: 0,
+                              }}
+                            >
+                              (editing)
+                            </Typography>
+                          )}
+                        </Stack>
+
+                        {earlierStages.length > 1 && (
+                          <FormControl size="small" fullWidth>
+                            <Select
+                              value={entryView.sourceStageId ?? ""}
+                              disabled={updatingPreviousConversation}
+                              SelectDisplayProps={{
+                                "aria-label": `${entry.leia.metadata.name} source stage`,
+                              }}
+                              onChange={(e) => {
+                                const nextSourceId = e.target.value;
+                                if (
+                                  !nextSourceId ||
+                                  nextSourceId === entryView.sourceStageId
+                                ) {
+                                  return;
+                                }
+                                void applyLeiaPreviousStageView(
+                                  entry.id,
+                                  buildSharedSourceUpdate(
+                                    entryView,
+                                    nextSourceId,
+                                  ),
+                                );
+                              }}
+                              sx={{ fontSize: 12 }}
+                            >
+                              {earlierStages.map((earlierStage, earlierIdx) => (
+                                <MenuItem
+                                  key={earlierStage.id}
+                                  value={earlierStage.id}
+                                  sx={{ fontSize: 12 }}
+                                >
+                                  Stage {earlierIdx + 1}
+                                </MenuItem>
+                              ))}
+                            </Select>
+                          </FormControl>
+                        )}
+
+                        <FormControl size="small" fullWidth>
+                          <Select
+                            value={entryView.conv.mode}
+                            disabled={updatingPreviousConversation}
+                            SelectDisplayProps={{
+                              "aria-label": `${entry.leia.metadata.name} conversation button`,
+                            }}
+                            onChange={(e) => {
+                              const nextMode = e.target.value as VisibilityMode;
+                              if (nextMode === entryView.conv.mode) return;
+                              void applyLeiaPreviousStageView(entry.id, {
+                                previousConversation: buildResourcePayload(
+                                  nextMode,
+                                  entryView.conv.availability,
+                                  entryView.sourceStageId,
+                                ),
+                              });
+                            }}
+                            sx={{ fontSize: 12 }}
+                          >
+                            <MenuItem value="off" sx={{ fontSize: 12 }}>
+                              Conv: Off
+                            </MenuItem>
+                            <MenuItem value="chat" sx={{ fontSize: 12 }}>
+                              Conv: Chat
+                            </MenuItem>
+                            <MenuItem value="editor" sx={{ fontSize: 12 }}>
+                              Conv: Editor
+                            </MenuItem>
+                            <MenuItem value="both" sx={{ fontSize: 12 }}>
+                              Conv: Both
+                            </MenuItem>
+                          </Select>
+                        </FormControl>
+
+                        <FormControl size="small" fullWidth>
+                          <Select
+                            value={entryView.sol.mode}
+                            disabled={
+                              updatingPreviousConversation ||
+                              (!entrySourceHasAsk &&
+                                entryView.sol.mode === "off")
+                            }
+                            SelectDisplayProps={{
+                              "aria-label": `${entry.leia.metadata.name} submitted solution button`,
+                            }}
+                            onChange={(e) => {
+                              const nextMode = e.target.value as VisibilityMode;
+                              if (nextMode === entryView.sol.mode) return;
+                              void applyLeiaPreviousStageView(entry.id, {
+                                previousSubmittedSolution: buildResourcePayload(
+                                  nextMode,
+                                  entryView.sol.availability,
+                                  entryView.sourceStageId,
+                                ),
+                              });
+                            }}
+                            sx={{ fontSize: 12 }}
+                          >
+                            <MenuItem value="off" sx={{ fontSize: 12 }}>
+                              Solution: Off
+                            </MenuItem>
+                            <MenuItem value="chat" sx={{ fontSize: 12 }}>
+                              Solution: Chat
+                            </MenuItem>
+                            <MenuItem value="editor" sx={{ fontSize: 12 }}>
+                              Solution: Editor
+                            </MenuItem>
+                            <MenuItem value="both" sx={{ fontSize: 12 }}>
+                              Solution: Both
+                            </MenuItem>
+                          </Select>
+                        </FormControl>
+                      </Box>
+                    );
+                  })}
+                </Stack>
+              </Box>
+            )}
+          </>
+        );
+      })()}
 
       <SectionLabel>Infographics</SectionLabel>
       {studentInfographicAvailable === null ||
@@ -1191,7 +2005,10 @@ export const LeiasSection: React.FC<LeiasSectionProps> = ({
   onLeiaUpdate,
   onToggleAskSolution,
   onToggleEvaluateSolution,
+  onUpdateEvaluationMode,
   onToggleShowSolution,
+  onUpdateStagePreviousConversation,
+  onUpdateLeiaPreviousStageView,
   onStartTestSession,
   startingSessionLeiaId,
   invalidLeiaFields,
@@ -1218,7 +2035,8 @@ export const LeiasSection: React.FC<LeiasSectionProps> = ({
   const item = leias[effectiveIdx];
   const serverItem = replication.experiment.leias[effectiveIdx];
   const stages = localReplication.experiment.stages;
-  const stage = stages.find(({ id }) => id === item.stageId);
+  const stageIndex = stages.findIndex(({ id }) => id === item.stageId);
+  const stage = stageIndex >= 0 ? stages[stageIndex] : undefined;
   const orchestration = stage?.orchestration;
   const isMultiLeia = orchestration?.mode === "multi";
   const openingLeia = leias.find(
@@ -1290,18 +2108,27 @@ export const LeiasSection: React.FC<LeiasSectionProps> = ({
         stageIsMulti={Boolean(stage && isMultiLeia)}
         isSecondaryMultiActor={isSecondaryMultiActor}
         problemLeiaName={effectiveProblemLeia?.leia.metadata.name}
+        stages={stages}
+        stageIndex={stageIndex}
+        stageEntries={stageEntries}
+        experiment={localReplication.experiment}
+        allLeias={leias}
         item={item}
         serverItem={serverItem}
         apiKeys={apiKeys}
         apiKeyProvidersMapped={apiKeyProvidersMapped}
         providerProviderModuleMap={providerProviderModuleMap}
         userRole={userRole}
+        onLeiaSelect={onLeiaSelect}
         onLocalLeiaChange={onLocalLeiaChange}
         onLocalLeiaReset={onLocalLeiaReset}
         onLeiaUpdate={onLeiaUpdate}
         onToggleAskSolution={onToggleAskSolution}
         onToggleEvaluateSolution={onToggleEvaluateSolution}
+        onUpdateEvaluationMode={onUpdateEvaluationMode}
         onToggleShowSolution={onToggleShowSolution}
+        onUpdateStagePreviousConversation={onUpdateStagePreviousConversation}
+        onUpdateLeiaPreviousStageView={onUpdateLeiaPreviousStageView}
         pronouns= {pronouns}
         solutionRequiredByStages={solutionRequiredByStages}
         invalidFields={invalidLeiaFields[item.id] ?? []}

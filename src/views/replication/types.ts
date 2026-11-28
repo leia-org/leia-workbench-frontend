@@ -1,5 +1,7 @@
 // Shared types between Replication.tsx and its sections.
 
+export type EvaluationMode = "none" | "classic" | "rubric";
+
 export interface ReplicationLeia {
   stageId: string;
   configuration: {
@@ -7,7 +9,10 @@ export interface ReplicationLeia {
     data?: unknown;
     askSolution: boolean;
     evaluateSolution: boolean;
+    evaluationMode?: EvaluationMode;
     showSolution?: boolean;
+    previousConversation?: StagePreviousResourceConfig;
+    previousSubmittedSolution?: StagePreviousResourceConfig;
   };
   leia: {
     id: unknown;
@@ -60,11 +65,29 @@ interface ActivityOrchestration {
   sharedTask: string;
 }
 
-export type StageOutput = "conversation" | "submitedSolution";
+export type StageOutput = "conversation" | "submitedSolution" | "problem";
 
 export interface StageOutputSources {
   conversation?: string | null;
   submitedSolution?: string | null;
+  problem?: string | null;
+}
+
+export type PreviousStageViewAvailability = "chat" | "editor" | "both";
+export type PreviousConversationAvailability = PreviousStageViewAvailability;
+
+export interface StagePreviousResourceConfig {
+  enabled: boolean;
+  sourceStageId: string | null;
+  availability: PreviousStageViewAvailability;
+}
+
+export type StagePreviousConversationConfig = StagePreviousResourceConfig;
+
+export interface LeiaPreviousStageViewUpdate {
+  previousConversation?: StagePreviousResourceConfig;
+  previousSubmittedSolution?: StagePreviousResourceConfig;
+  applyToStage?: boolean;
 }
 
 export interface ReplicationData {
@@ -91,6 +114,8 @@ export interface ReplicationData {
     stages: {
       id: string;
       outputSources?: StageOutputSources;
+      previousConversation?: StagePreviousConversationConfig;
+      previousSubmittedSolution?: StagePreviousResourceConfig;
       orchestration: ActivityOrchestration;
     }[];
   };
