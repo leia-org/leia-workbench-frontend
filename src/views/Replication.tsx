@@ -18,7 +18,11 @@ import { SettingsSection } from "./replication/sections/SettingsSection";
 import { DataUsageSection } from "./replication/sections/DataUsageSection";
 import { ConversationsPlaceholder } from "./replication/sections/ConversationsPlaceholder";
 import { LivePlaceholder } from "./replication/sections/LivePlaceholder";
-import type { ReplicationData } from "./replication/types";
+import type {
+  LeiaPreviousStageViewUpdate,
+  ReplicationData,
+  StagePreviousConversationConfig,
+} from "./replication/types";
 import { writeReplicationName } from "../lib/replicationNames";
 
 const REPLICATION_TOKENS_KEY = "replicationTokens";
@@ -696,6 +700,95 @@ export const Replication: React.FC = () => {
     }
   };
 
+  const updateStagePreviousConversation = async (
+    stageId: string,
+    previousConversation: StagePreviousConversationConfig
+  ) => {
+    if (!replication) return;
+    try {
+      const resp = await axios.patch<ReplicationData>(
+        `${import.meta.env.VITE_APP_BACKEND}/api/v1/replications/${id}/stages/${stageId}/previous-conversation`,
+        previousConversation,
+        buildRequestConfig()
+      );
+      setReplication(resp.data);
+      setLocalReplication((prev) => {
+        if (!prev) return structuredClone(resp.data);
+        const next = structuredClone(prev);
+        next.experiment.stages = structuredClone(resp.data.experiment.stages);
+        return next;
+      });
+      toast.success("Stage conversation visibility updated", {
+        position: "bottom-right",
+        autoClose: 5000,
+      });
+    } catch (err) {
+      toast.error(
+        getErrorMessage(err, "Error updating previous conversation settings"),
+        {
+          position: "bottom-right",
+          autoClose: 5000,
+        }
+      );
+      console.error("Update error:", err);
+    }
+  };
+
+  const updateLeiaPreviousStageView = async (
+    leiaId: string,
+    payload: LeiaPreviousStageViewUpdate
+  ) => {
+    if (!replication) return;
+    try {
+      const resp = await axios.patch<ReplicationData>(
+        `${import.meta.env.VITE_APP_BACKEND}/api/v1/replications/${id}/leia/${leiaId}/previous-stage-view`,
+        payload,
+        buildRequestConfig()
+      );
+      setReplication(resp.data);
+      setLocalReplication((prev) => {
+        if (!prev) return structuredClone(resp.data);
+        const next = structuredClone(prev);
+        const serverLeiasById = new Map(
+          resp.data.experiment.leias.map((entry) => [entry.id, entry])
+        );
+        next.experiment.leias = next.experiment.leias.map((entry) => {
+          const updated = serverLeiasById.get(entry.id);
+          if (!updated) return entry;
+          return {
+            ...entry,
+            configuration: {
+              ...entry.configuration,
+              previousConversation: updated.configuration.previousConversation,
+              previousSubmittedSolution:
+                updated.configuration.previousSubmittedSolution,
+            },
+          };
+        });
+        next.experiment.stages = structuredClone(resp.data.experiment.stages);
+        return next;
+      });
+      toast.success(
+        payload.applyToStage
+          ? "Previous stage visibility applied to all LEIAs in stage"
+          : "Previous stage visibility updated",
+        {
+          position: "bottom-right",
+          autoClose: 5000,
+        }
+      );
+    } catch (err) {
+      toast.error(
+        getErrorMessage(err, "Error updating previous stage visibility settings"),
+        {
+          position: "bottom-right",
+          autoClose: 5000,
+        }
+      );
+      console.error("Update error:", err);
+    }
+  };
+
   const handleLocalLeiaChange = (idx: number, key: string, value: unknown) => {
     setLocalReplication((prev) => {
       if (!prev) return prev;
@@ -825,18 +918,13 @@ export const Replication: React.FC = () => {
     withUnsavedChangesCheck(executeToggleActive);
   };
 
-  const executeStartTestSession = async (
-    leiaId: string | null,
-    replicationId: string,
-    multiLeia = false,
-  ) => {
-    const staged = Boolean(localReplication?.experiment.stages);
-    if (loading || startingSessionLeiaId || (!leiaId && !multiLeia && !staged) || !replicationId) return;
-    setStartingSessionLeiaId(staged ? "staged" : multiLeia ? "multi" : leiaId);
+  const executeStartTestSession = async (replicationId: string) => {
+    if (loading || startingSessionLeiaId || !replicationId) return;
+    setStartingSessionLeiaId("staged");
     try {
       const resp = await axios.post(
         `${import.meta.env.VITE_APP_BACKEND}/api/v1/interactions/test`,
-        { leiaId, replicationId, multiLeia, ...(staged ? { staged: true } : {}) },
+        { replicationId },
         buildRequestConfig()
       );
       const sessionId = resp.data.sessionId;
@@ -852,16 +940,8 @@ export const Replication: React.FC = () => {
     }
   };
 
-  const startTestSession = (
-    leiaId: string | null,
-    replicationId: string,
-    idx: number,
-    multiLeia = false,
-  ) => {
-    withUnsavedChangesCheck(
-      () => executeStartTestSession(leiaId, replicationId, multiLeia),
-      localReplication?.experiment.stages ? undefined : idx
-    );
+  const startTestSession = (replicationId: string) => {
+    withUnsavedChangesCheck(() => executeStartTestSession(replicationId));
   };
 
   if (loading || !replication || !localReplication) {
@@ -889,12 +969,14 @@ export const Replication: React.FC = () => {
   const studentLink = buildWorkbenchLink(replication.code);
   const demoLink = buildWorkbenchLink(replication.code, "_test_demo");
   const { leias, stages } = localReplication.experiment;
-  const sidebarLeias = stages
-    ? stages.flatMap((stage, index) => leias.filter((leia) => leia.stageId === stage.id).map((leia) => ({
-      id: leia.id,
-      name: `Stage ${index + 1} · ${leia.leia.metadata.name}`,
-    })))
-    : leias.map((leia) => ({ id: leia.id, name: leia.leia.metadata.name }));
+  const sidebarLeias = stages.flatMap((stage, index) =>
+    leias
+      .filter((leia) => leia.stageId === stage.id)
+      .map((leia) => ({
+        id: leia.id,
+        name: `Stage ${index + 1} · ${leia.leia.metadata.name}`,
+      }))
+  );
 
   const breadcrumbs = [
     { label: "Replications", to: "/administration" },
@@ -923,6 +1005,8 @@ export const Replication: React.FC = () => {
             onToggleEvaluateSolution={toggleEvaluateSolution}
             onUpdateEvaluationMode={updateEvaluationMode}
             onToggleShowSolution={toggleShowSolution}
+            onUpdateStagePreviousConversation={updateStagePreviousConversation}
+            onUpdateLeiaPreviousStageView={updateLeiaPreviousStageView}
             onStartTestSession={startTestSession}
             startingSessionLeiaId={startingSessionLeiaId}
             invalidLeiaFields={invalidLeiaFields}

@@ -52,6 +52,7 @@ const makeReplication = (options: {
     leias: [
       {
         id: "l1",
+        stageId: "stage-1",
         configuration: {
           mode: "standard",
           askSolution: options.askSolution ?? true,
@@ -76,6 +77,18 @@ const makeReplication = (options: {
             persona: { spec: {} },
             ...(options.rubric ? { rubric: options.rubric } : {}),
           },
+        },
+      },
+    ],
+    stages: [
+      {
+        id: "stage-1",
+        orchestration: {
+          mode: "single",
+          maxInternalTurns: 1,
+          openingLeiaId: null,
+          problemLeiaId: null,
+          sharedTask: "",
         },
       },
     ],
