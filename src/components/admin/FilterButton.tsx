@@ -52,6 +52,7 @@ interface FilterButtonProps {
   /** Optional helper used by callers to display the number of items that
    *  pass the current filter — purely cosmetic. */
   matchedCount?: number;
+  thereAreMore?: boolean;
 }
 
 const countActive = (state: FilterState): number =>
@@ -65,6 +66,7 @@ export const FilterButton: React.FC<FilterButtonProps> = ({
   sortValue,
   onSortChange,
   matchedCount,
+  thereAreMore,
 }) => {
   const [anchorEl, setAnchorEl] = useState<HTMLElement | null>(null);
   const open = Boolean(anchorEl);
@@ -374,7 +376,7 @@ export const FilterButton: React.FC<FilterButtonProps> = ({
             }}
           >
             <Typography sx={{ fontSize: 12, color: "text.secondary" }}>
-              {matchedCount} {matchedCount === 1 ? "match" : "matches"}
+               {matchedCount === 1 ? `${matchedCount} match` : thereAreMore ? `+${matchedCount} matches` : `${matchedCount} matches`}
             </Typography>
           </Box>
         )}
