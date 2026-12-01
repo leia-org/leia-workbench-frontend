@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useMemo, useRef, useCallback } from "react";
-import { useNavigate } from "react-router-dom";
+import { useNavigate, useSearchParams } from "react-router-dom";
 import axios from "axios";
 import { useAuth } from "../context/useAuth";
 import {
@@ -361,14 +361,28 @@ const ReplicationDetail: React.FC<{
 
 export const Administration: React.FC = () => {
   const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
   const [replications, setReplications] = useState<Replication[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
   const { token, isLoading, user } = useAuth();
   const isAdmin = user?.role === "admin";
   const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [search, setSearch] = useState("");
+  const [search, setSearch] = useState(() => searchParams.get("search") ?? "");
   const debouncedSearch = useDebounce(search, 400);
-  const [filters, setFilters] = useState<FilterState>({});
+  const [filters, setFilters] = useState<FilterState>(() => {
+    const restored: FilterState = {};
+    for (const [key, allowed] of [
+      ["status", ["active", "inactive"]],
+      ["repeatable", ["yes", "no"]],
+      ["duration", ["timed", "untimed"]],
+    ] as const) {
+      const selected = (searchParams.get(key) ?? "")
+        .split(",")
+        .filter((value) => (allowed as readonly string[]).includes(value));
+      if (selected.length > 0) restored[key] = selected;
+    }
+    return restored;
+  });
   const [copiedCodeId, setCopiedCodeId] = useState<string | null>(null);
   const [nextCursor, setNextCursor] = useState<string | null>(null);
   const [loadingMore, setLoadingMore] = useState<boolean>(false);
@@ -387,7 +401,13 @@ export const Administration: React.FC = () => {
     setCopiedCodeId(rep.id);
     setTimeout(() => setCopiedCodeId(null), 2000);
   };
-  const [sort, setSort] = useState<SortState>({ by: "updated", dir: "desc" });
+  const [sort, setSort] = useState<SortState>(() => {
+    const [by, dir] = (searchParams.get("sort") ?? "").split(",");
+    const validSortBy = ["name", "updated", "created", "code", "status"].includes(by);
+    return validSortBy && (dir === "asc" || dir === "desc")
+      ? { by, dir }
+      : { by: "updated", dir: "desc" };
+  });
 
   const sortOptions: SortOption[] = useMemo(
     () => [
@@ -430,6 +450,22 @@ export const Administration: React.FC = () => {
     ],
     []
   );
+
+  useEffect(() => {
+    setSearchParams((current) => {
+      const next = new URLSearchParams(current);
+      for (const key of ["search", "sort", "status", "repeatable", "duration"]) {
+        next.delete(key);
+      }
+      if (search) next.set("search", search);
+      next.set("sort", `${sort.by},${sort.dir}`);
+      for (const key of ["status", "repeatable", "duration"]) {
+        const selected = filters[key];
+        if (selected?.length) next.set(key, selected.join(","));
+      }
+      return next;
+    }, { replace: true });
+  }, [filters, search, setSearchParams, sort]);
 
   const activeFilter = filters.status ?? [];
   const repeatableFilter = filters.repeatable ?? [];

@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useMemo, useRef, useCallback } from "react";
-import { useNavigate } from "react-router-dom";
+import { useNavigate, useSearchParams } from "react-router-dom";
 import axios from "axios";
 import {
   Box,
@@ -316,6 +316,7 @@ const ExperimentDetail: React.FC<{
 
 export const Experiments: React.FC = () => {
   const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
   const { token, user } = useAuth();
   const isAdmin = user?.role === "admin";
   const [experiments, setExperiments] = useState<Experiment[]>([]);
@@ -323,12 +324,30 @@ export const Experiments: React.FC = () => {
   const [loadingMore, setLoadingMore] = useState<boolean>(false);
   const [nextCursor, setNextCursor] = useState<string | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [search, setSearch] = useState("");
+  const [search, setSearch] = useState(() => searchParams.get("search") ?? "");
   const debouncedSearch = useDebounce(search, 400);
-  const [filters, setFilters] = useState<FilterState>({});
+  const [filters, setFilters] = useState<FilterState>(() => {
+    const restored: FilterState = {};
+    for (const [key, allowed] of [
+      ["ownership", ["mine"]],
+      ["published", ["published", "unpublished"]],
+      ["modes", ["standard", "transcription"]],
+    ] as const) {
+      const selected = (searchParams.get(key) ?? "")
+        .split(",")
+        .filter((value) => (allowed as readonly string[]).includes(value));
+      if (selected.length > 0) restored[key] = selected;
+    }
+    return restored;
+  });
   const ownedOnly = filters.ownership?.includes("mine") ?? false;
   const activityRequestRef = useRef<AbortController | null>(null);
-  const [sort, setSort] = useState<SortState>({ by: "lastUpdated", dir: "desc" });
+  const [sort, setSort] = useState<SortState>(() => {
+    const [by, dir] = (searchParams.get("sort") ?? "").split(",");
+    return isExperimentSortField(by) && (dir === "asc" || dir === "desc")
+      ? { by, dir }
+      : { by: "lastUpdated", dir: "desc" };
+  });
   const tokenRef = useRef(token);
   tokenRef.current = token;
   const nextCursorRef = useRef(nextCursor);
@@ -375,6 +394,22 @@ export const Experiments: React.FC = () => {
       },
     ];
   }, []);
+
+  useEffect(() => {
+    setSearchParams((current) => {
+      const next = new URLSearchParams(current);
+      for (const key of ["search", "sort", "ownership", "published", "modes"]) {
+        next.delete(key);
+      }
+      if (search) next.set("search", search);
+      next.set("sort", `${sort.by},${sort.dir}`);
+      for (const key of ["ownership", "published", "modes"]) {
+        const selected = filters[key];
+        if (selected?.length) next.set(key, selected.join(","));
+      }
+      return next;
+    }, { replace: true });
+  }, [filters, search, setSearchParams, sort]);
 
   const publishedFilter = filters.published ?? [];
   const published =
