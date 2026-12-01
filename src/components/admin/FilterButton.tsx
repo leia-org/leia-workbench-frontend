@@ -23,6 +23,7 @@ export interface FilterGroup {
   id: string;
   label: string;
   options: FilterOption[];
+  singleSelect?: boolean;
 }
 
 export type FilterState = Record<string, string[]>;
@@ -72,13 +73,16 @@ export const FilterButton: React.FC<FilterButtonProps> = ({
   const hasSortControls = Boolean(sortOptions && sortOptions.length > 0 && sortValue && onSortChange);
 
   const toggleOption = (groupId: string, optionValue: string) => {
+    const group = groups.find((item) => item.id === groupId);
     const current = value[groupId] ?? [];
     const exists = current.includes(optionValue);
     const next = {
       ...value,
-      [groupId]: exists
-        ? current.filter((v) => v !== optionValue)
-        : [...current, optionValue],
+      [groupId]: group?.singleSelect
+        ? exists ? [] : [optionValue]
+        : exists
+          ? current.filter((v) => v !== optionValue)
+          : [...current, optionValue],
     };
     if (next[groupId].length === 0) delete next[groupId];
     onChange(next);
@@ -318,16 +322,29 @@ export const FilterButton: React.FC<FilterButtonProps> = ({
                             "&:hover": { bgcolor: "surfaces.hover" },
                           }}
                         >
-                          <Checkbox
-                            size="small"
-                            checked={isChecked}
-                            tabIndex={-1}
-                            disableRipple
-                            sx={{
-                              p: 0.25,
-                              "& .MuiSvgIcon-root": { fontSize: 18 },
-                            }}
-                          />
+                          {group.singleSelect ? (
+                            <Radio
+                              size="small"
+                              checked={isChecked}
+                              tabIndex={-1}
+                              disableRipple
+                              sx={{
+                                p: 0.25,
+                                "& .MuiSvgIcon-root": { fontSize: 18 },
+                              }}
+                            />
+                          ) : (
+                            <Checkbox
+                              size="small"
+                              checked={isChecked}
+                              tabIndex={-1}
+                              disableRipple
+                              sx={{
+                                p: 0.25,
+                                "& .MuiSvgIcon-root": { fontSize: 18 },
+                              }}
+                            />
+                          )}
                           <Typography
                             sx={{
                               fontSize: 13,
