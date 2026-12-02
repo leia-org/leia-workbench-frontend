@@ -636,7 +636,7 @@ export const Administration: React.FC = () => {
   const headerActions = (
     <Button
       component="a"
-      href="/experiments"
+      href="/activities"
       onClick={(e: React.MouseEvent<HTMLAnchorElement>) => {
         if (
           e.button !== 0 ||
@@ -648,7 +648,7 @@ export const Administration: React.FC = () => {
           return;
         }
         e.preventDefault();
-        navigate("/experiments");
+        navigate("/activities");
       }}
       variant="contained"
       size="small"

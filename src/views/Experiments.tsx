@@ -307,7 +307,7 @@ const ExperimentDetail: React.FC<{
             color: replicationBlocker ? "error.main" : "text.secondary",
           }}
         >
-          {replicationBlocker ?? "opens the experiment preview to confirm and create"}
+          {replicationBlocker ?? "opens the activity preview to confirm and create"}
         </Typography>
       </Stack>
     </Box>
@@ -580,7 +580,7 @@ export const Experiments: React.FC = () => {
     <AdminLayout title="Activities" flush>
       <MasterDetailLayout
         storageKey="adminMD:experiments.width"
-        searchPlaceholder="Search experiments..."
+        searchPlaceholder="Search activities..."
         searchValue={search}
         onSearchChange={setSearch}
         onListScroll={handleListScroll}
@@ -630,13 +630,13 @@ export const Experiments: React.FC = () => {
           ) : selected ? (
             <ExperimentDetail
               item={selected}
-              onOpen={() => navigate(`/experiments/${selected.id}`)}
+              onOpen={() => navigate(`/activities/${selected.id}`)}
               showUser={isAdmin}
             />
           ) : (
             <MasterDetailEmptyState
               icon={<ScienceOutlinedIcon sx={{ fontSize: 32 }} />}
-              message="Pick an experiment on the left to create a new replication from it"
+              message="Pick an activity on the left to create a new replication from it"
             />
           )
         }
