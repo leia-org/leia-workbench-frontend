@@ -16,7 +16,6 @@ import ExtensionOutlinedIcon from "@mui/icons-material/ExtensionOutlined";
 import LogoutOutlinedIcon from "@mui/icons-material/LogoutOutlined";
 import LinkOutlinedIcon from "@mui/icons-material/LinkOutlined";
 import VpnKeyOutlinedIcon from "@mui/icons-material/VpnKeyOutlined";
-import AddCircleOutlineIcon from "@mui/icons-material/AddCircleOutline";
 import CloseIcon from "@mui/icons-material/Close";
 import { IconButton } from "@mui/material";
 import { readReplicationName } from "../../lib/replicationNames";
