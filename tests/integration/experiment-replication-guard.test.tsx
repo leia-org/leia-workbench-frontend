@@ -103,7 +103,7 @@ describe('Workbench Create Replication guards', () => {
     });
 
     render(
-      <MemoryRouter initialEntries={['/experiments']}>
+      <MemoryRouter initialEntries={['/activities']}>
         <Experiments />
       </MemoryRouter>,
     );
@@ -150,9 +150,9 @@ describe('Workbench Create Replication guards', () => {
     });
 
     render(
-      <MemoryRouter initialEntries={['/experiments/exp-unresolved']}>
+      <MemoryRouter initialEntries={['/activities/exp-unresolved']}>
         <Routes>
-          <Route path="/experiments/:id" element={<Experiment />} />
+          <Route path="/activities/:id" element={<Experiment />} />
         </Routes>
       </MemoryRouter>,
     );
