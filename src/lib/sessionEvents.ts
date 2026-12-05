@@ -2,9 +2,19 @@ import type { TestRunReport } from "../widgets/codeEditor/testRunReport";
 
 // Student side of the generic `events` collection: every tracked interaction
 // (a test run, a copy or paste, leaving the page) is queued here and sent to
-// the backend in batches. Best effort by design: nothing in this module may
-// throw or delay the student, and a backend that does not offer the feature
-// (404) silences it for that session.
+// the backend in batches: every few seconds, or sooner when enough events are
+// waiting, the page is hidden or a session stops.
+//
+// Batches go with navigator.sendBeacon: the browser queues the request and
+// delivers it even if the tab is closed right after, and nothing waits for the
+// answer. The backend accepts a batch at once and writes it shortly after, and
+// it drops a batch that arrives twice by clientEventId. When the browser has
+// no beacon or refuses one (too big, its queue is full) the batch goes with
+// fetch instead, which can be retried.
+//
+// Best effort by design: nothing in this module may throw or delay the
+// student, and a backend that does not offer the feature (404 on a fetch)
+// silences it for that session.
 //
 // The session id travels with each queued event, not with the tracker, so a
 // stage change or the move from the chat to /edit never mixes sessions.
@@ -36,7 +46,8 @@ export interface SessionEventInput {
   actor?: SessionEventActor;
   /** Light, JSON-safe facts about the event. */
   payload?: Record<string, unknown>;
-  /** Heavy text (code under test, clipboard text). Sent without batching. */
+  /** Heavy text: the code under test of a test run. Clipboard events never
+   *  carry the text that was copied or pasted. */
   content?: string;
   /** The caller already cut `content`. */
   contentTruncated?: boolean;
@@ -75,6 +86,8 @@ export interface SessionEventsResponse {
 }
 
 export interface SessionEventsDeps {
+  /** navigator.sendBeacon: true when the browser queued the request. */
+  sendBeacon: (url: string, body: string) => boolean;
   fetch: (url: string, init: RequestInit) => Promise<SessionEventsResponse>;
   baseUrl: () => string;
   now: () => number;
@@ -92,8 +105,9 @@ export interface SessionEventsTracker {
   start(sessionId: string, options: SessionEventsStartOptions): () => void;
   /** Queues an event. Never throws; returns its `clientEventId`. */
   track(sessionId: string, input: SessionEventInput): string;
-  /** Sends what is queued. `unload`: the page may be going away, so favour
-   *  requests that outlive it. Resolves when the requests in flight settle. */
+  /** Sends what is queued. `unload`: the page may be going away, so nothing
+   *  waits for a retry. Resolves when the fetch requests in flight settle
+   *  (beacons are never awaited). */
   flush(options?: { unload?: boolean }): Promise<void>;
   /** Whether `track` would currently keep an event of this type. */
   accepts(sessionId: string, type: SessionEventType): boolean;
@@ -103,10 +117,12 @@ export interface SessionEventsTracker {
 export const MAX_CONTENT_LENGTH = 60000;
 export const REQUEST_MAX_EVENTS = 50;
 // Batch window: whichever comes first.
-export const BATCH_DELAY_MS = 2000;
-export const BATCH_MAX_EVENTS = 20;
-export const BATCH_MAX_BYTES = 250000;
-// Browsers cap the bodies of all pending keepalive requests at 64 kB.
+export const FLUSH_INTERVAL_MS = 5000;
+export const FLUSH_MAX_EVENTS = 25;
+// Browsers cap the bodies of all pending beacons and keepalive requests at
+// 64 kB, so a batch is kept under this to travel as one beacon; a single
+// larger event (a test run with a lot of code) goes with fetch.
+export const BEACON_MAX_BYTES = 60000;
 export const KEEPALIVE_BUDGET_BYTES = 60000;
 export const RETRY_DELAY_MS = 1500;
 export const REQUEST_TIMEOUT_MS = 15000;
@@ -156,7 +172,19 @@ function defaultOnPageHide(listener: () => void): () => void {
   };
 }
 
+// A string body goes as text/plain: a CORS-safelisted type, so the browser
+// needs no preflight (a beacon cannot wait for one).
+function defaultSendBeacon(url: string, body: string): boolean {
+  try {
+    if (typeof navigator === "undefined" || typeof navigator.sendBeacon !== "function") return false;
+    return navigator.sendBeacon(url, body);
+  } catch {
+    return false;
+  }
+}
+
 const defaultDeps: SessionEventsDeps = {
+  sendBeacon: defaultSendBeacon,
   fetch: (url, init) => fetch(url, init),
   baseUrl: () => import.meta.env.VITE_APP_BACKEND,
   now: () => Date.now(),
@@ -180,11 +208,13 @@ function cutText(text: string, maxLength: number): string {
 }
 
 /** Spreads a test run report of the code editor over an event: the code goes
- *  to `content`, who started it to `actor`, the outcome to `payload`. */
+ *  to `content`, who started it to `actor`, the outcome to `payload`. Sent
+ *  at once: the LEIA is told about it with the student's next message. */
 export function testRunEventInput(report: TestRunReport): SessionEventInput {
   return {
     type: "test_run",
     source: "code_editor",
+    urgent: true,
     actor: report.trigger,
     clientEventId: report.clientRunId,
     clientAt: report.clientRunAt,
@@ -235,20 +265,17 @@ export function createSessionEventsTracker(overrides: Partial<SessionEventsDeps>
       clientAt: toIso(input.clientAt, deps.now()),
       seq: nextSeq(sessionId),
     };
-    let payload = input.payload ? { ...input.payload } : undefined;
+    if (input.payload) event.payload = { ...input.payload };
     if (typeof input.content === "string") {
       let content = input.content;
       let truncated = input.contentTruncated === true;
       if (content.length > MAX_CONTENT_LENGTH) {
-        // The original length survives the cut.
-        payload = { ...payload, length: typeof payload?.length === "number" ? payload.length : content.length };
         content = cutText(content, MAX_CONTENT_LENGTH);
         truncated = true;
       }
       event.content = content;
       if (truncated) event.contentTruncated = true;
     }
-    if (payload) event.payload = payload;
     return event;
   }
 
@@ -263,8 +290,11 @@ export function createSessionEventsTracker(overrides: Partial<SessionEventsDeps>
     batchTimer = deps.setTimeout(() => {
       batchTimer = null;
       void flush();
-    }, BATCH_DELAY_MS);
+    }, FLUSH_INTERVAL_MS);
   }
+
+  const eventsUrl = (sessionId: string) =>
+    `${deps.baseUrl()}/api/v1/interactions/${encodeURIComponent(sessionId)}/events`;
 
   function remove(items: QueuedEvent[]) {
     const gone = new Set(items);
@@ -292,13 +322,14 @@ export function createSessionEventsTracker(overrides: Partial<SessionEventsDeps>
   }
 
   async function post(sessionId: string, body: string, keepalive: boolean): Promise<SendOutcome> {
-    const url = `${deps.baseUrl()}/api/v1/interactions/${encodeURIComponent(sessionId)}/events`;
+    const url = eventsUrl(sessionId);
     const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
     const timeout = controller ? deps.setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS) : null;
     try {
       const response = await deps.fetch(url, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        // Like a beacon: no preflight.
+        headers: { "Content-Type": "text/plain;charset=UTF-8" },
         body,
         keepalive,
         ...(controller ? { signal: controller.signal } : {}),
@@ -321,25 +352,46 @@ export function createSessionEventsTracker(overrides: Partial<SessionEventsDeps>
     }
   }
 
-  // The answer carries one verdict per event; all of them are final. A
+  // The answer lists the events that were not taken; that is final. A
   // rejection is only worth a console line (ids and reasons, never content).
   async function reportRejected(response: SessionEventsResponse) {
+    type Verdict = { clientEventId?: string; status?: string; reason?: string };
     try {
-      const data = (await response.json?.()) as { results?: Array<{ clientEventId?: string; status?: string; reason?: string }> } | undefined;
-      const rejected = (data?.results ?? []).filter((result) => result?.status === "rejected");
+      const data = (await response.json?.()) as { rejected?: Verdict[]; results?: Verdict[] } | undefined;
+      // `results` (one verdict per event): what an earlier backend answered.
+      const rejected = Array.isArray(data?.rejected)
+        ? data.rejected
+        : (data?.results ?? []).filter((result) => result?.status === "rejected");
       if (rejected.length > 0) {
         deps.warn("Session events rejected", rejected.map(({ clientEventId, reason }) => ({ clientEventId, reason })));
       }
     } catch { /* an unreadable answer changes nothing */ }
   }
 
+  // A beacon the browser accepted is gone: it cannot be answered or retried,
+  // and the backend drops a duplicate if the browser ever delivers it twice.
+  function sendBeacon(sessionId: string, body: string, bytes: number): boolean {
+    if (bytes > BEACON_MAX_BYTES) return false;
+    try {
+      return deps.sendBeacon(eventsUrl(sessionId), body) === true;
+    } catch {
+      return false;
+    }
+  }
+
   function send(sessionId: string, items: QueuedEvent[]) {
-    for (const item of items) item.sending = true;
     const body = JSON.stringify({
       sentAt: new Date(deps.now()).toISOString(),
       events: items.map((item) => item.event),
     });
     const bytes = ENVELOPE_BYTES + items.reduce((total, item) => total + item.bytes + 1, 0);
+    if (sendBeacon(sessionId, body, bytes)) {
+      remove(items);
+      return;
+    }
+
+    // No beacon: a request that can be answered and retried.
+    for (const item of items) item.sending = true;
     // A keepalive request survives the page being closed, so every request
     // that fits in what is left of the browser's budget is sent that way.
     const keepalive = keepaliveBytes + bytes <= KEEPALIVE_BUDGET_BYTES;
@@ -395,11 +447,9 @@ export function createSessionEventsTracker(overrides: Partial<SessionEventsDeps>
         if (items) items.push(item);
         else bySession.set(item.sessionId, [item]);
       }
-      // On unload, smaller requests so that as many as possible fit in the
-      // keepalive budget.
-      const maxBytes = unload ? KEEPALIVE_BUDGET_BYTES : BATCH_MAX_BYTES;
+      // Requests small enough for a beacon each.
       for (const [sessionId, items] of bySession) {
-        for (const part of chunk(items, maxBytes)) send(sessionId, part);
+        for (const part of chunk(items, BEACON_MAX_BYTES)) send(sessionId, part);
       }
     } catch (error) {
       deps.warn("Session events could not be sent", error);
@@ -424,13 +474,14 @@ export function createSessionEventsTracker(overrides: Partial<SessionEventsDeps>
         notBefore: 0,
       });
 
+      // Sent with the next batch, unless it cannot wait (a test run, leaving
+      // the page) or enough is waiting to fill a beacon.
       const waiting = queue.filter((item) => !item.sending);
       const waitingBytes = waiting.reduce((total, item) => total + item.bytes, 0);
       const immediate =
         input.urgent === true ||
-        event.content !== undefined ||
-        waiting.length >= BATCH_MAX_EVENTS ||
-        waitingBytes >= BATCH_MAX_BYTES;
+        waiting.length >= FLUSH_MAX_EVENTS ||
+        waitingBytes >= BEACON_MAX_BYTES;
       if (immediate) void flush();
       else scheduleBatch();
     } catch (error) {

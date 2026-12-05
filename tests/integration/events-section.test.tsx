@@ -61,8 +61,8 @@ const clipboard = (
   ...base(id, at),
   type,
   source: "code_editor",
-  hasContent: true,
-  payload: { method: "keyboard", length: 80, lines: 3, hash: "h", preview: `preview of ${id}` },
+  hasContent: false,
+  payload: { method: "keyboard", length: 80, lines: 3 },
   ...overrides,
 });
 
@@ -89,8 +89,6 @@ const sessionEvents = (): SessionEventRecord[] => [
       method: "keyboard",
       length: 120,
       lines: 4,
-      hash: "h2",
-      preview: "function twoSum(nums",
       origin: "external",
     },
   }),
@@ -140,7 +138,7 @@ describe("EventsSection — instructor view of a session's events", () => {
     expect(run.getByRole("button", { name: "View code at this run" })).toBeTruthy();
   });
 
-  test("renders clipboard events with action, surface, origin, size and preview", () => {
+  test("renders clipboard events with action, surface, origin and size, never the text", () => {
     render(<EventsSection events={sessionEvents()} loadEvent={vi.fn()} formatDate={formatDate} />);
 
     const pasted = within(card("paste-1"));
@@ -148,7 +146,6 @@ describe("EventsSection — instructor view of a session's events", () => {
     expect(pasted.getByText("Chat input")).toBeTruthy();
     expect(pasted.getByText("External")).toBeTruthy();
     expect(pasted.getByText("120 chars · 4 lines")).toBeTruthy();
-    expect(pasted.getByText("function twoSum(nums")).toBeTruthy();
     expect(pasted.getByText("10:08:00 · Keyboard")).toBeTruthy();
 
     const copied = within(card("copy-1"));
@@ -168,8 +165,6 @@ describe("EventsSection — instructor view of a session's events", () => {
           method: "menu",
           length: 80,
           lines: 3,
-          hash: "h",
-          preview: "let x",
           wholeLine: true,
           origin: "internal",
           match: { clientEventId: "client-copy-1", sessionId: "s0", source: "code_editor", kind: "trimmed", ageMs: 12000 },
@@ -229,56 +224,40 @@ describe("EventsSection — instructor view of a session's events", () => {
     expect(document.querySelectorAll('[id^="session-event-"]')).toHaveLength(4);
   });
 
-  test("asks for the full text of a clipboard event only when it is opened", async () => {
-    const loadEvent = vi.fn(async (eventId: string) => ({
-      ...clipboard(eventId, "2026-11-26T10:08:00.000Z", "clipboard_paste"),
-      content: "function twoSum(nums, target) {\n  return [];\n}",
-      contentTruncated: true,
-    }));
-    render(<EventsSection events={sessionEvents()} loadEvent={loadEvent} formatDate={formatDate} />);
+  test("never offers the text of a clipboard event, so it never asks for it", () => {
+    const loadEvent = vi.fn();
+    const events = [
+      ...sessionEvents(),
+      // An event stored before the text stopped being recorded still says so.
+      clipboard("copy-old", "2026-11-26T10:05:00.000Z", "clipboard_copy", { hasContent: true }),
+    ];
+    render(<EventsSection events={events} loadEvent={loadEvent} formatDate={formatDate} />);
+
+    for (const id of ["paste-1", "copy-1", "copy-old"]) {
+      expect(within(card(id)).queryByRole("button")).toBeNull();
+    }
     expect(loadEvent).not.toHaveBeenCalled();
-
-    const pasted = within(card("paste-1"));
-    fireEvent.click(pasted.getByRole("button", { name: "View full text" }));
-
-    expect(loadEvent).toHaveBeenCalledTimes(1);
-    expect(loadEvent).toHaveBeenCalledWith("paste-1");
-    await waitFor(() => {
-      expect(pasted.getByText(/return \[\];/)).toBeTruthy();
-    });
-    expect(pasted.getByText("The text was longer than the stored limit and is cut here.")).toBeTruthy();
-
-    // Closing and reopening does not ask again.
-    fireEvent.click(pasted.getByRole("button", { name: "Hide full text" }));
-    fireEvent.click(pasted.getByRole("button", { name: "View full text" }));
-    expect(loadEvent).toHaveBeenCalledTimes(1);
   });
 
-  test("offers no full text when none was stored", () => {
-    const events = [clipboard("copy-empty", "2026-11-26T10:04:00.000Z", "clipboard_copy", { hasContent: false })];
-    render(<EventsSection events={events} loadEvent={vi.fn()} formatDate={formatDate} />);
-    expect(screen.queryByRole("button", { name: "View full text" })).toBeNull();
-  });
-
-  test("a failed content request can be retried", async () => {
+  test("a failed code request can be retried", async () => {
     const loadEvent = vi
       .fn<(eventId: string) => Promise<SessionEventRecord>>()
       .mockRejectedValueOnce(new Error("network"))
       .mockResolvedValueOnce({
-        ...clipboard("copy-1", "2026-11-26T10:04:00.000Z", "clipboard_copy"),
-        content: "the copied text",
+        ...testRun("run-1", "2026-11-26T10:02:00.000Z"),
+        content: "const retried = true;",
       });
     render(<EventsSection events={sessionEvents()} loadEvent={loadEvent} formatDate={formatDate} />);
 
-    const copied = within(card("copy-1"));
-    fireEvent.click(copied.getByRole("button", { name: "View full text" }));
+    const run = within(card("run-1"));
+    fireEvent.click(run.getByRole("button", { name: "View code at this run" }));
     await waitFor(() => {
-      expect(copied.getByText("The text could not be loaded.")).toBeTruthy();
+      expect(run.getByText("The code could not be loaded.")).toBeTruthy();
     });
 
-    fireEvent.click(copied.getByRole("button", { name: "Retry" }));
+    fireEvent.click(run.getByRole("button", { name: "Retry" }));
     await waitFor(() => {
-      expect(copied.getByText("the copied text")).toBeTruthy();
+      expect(card("run-1").textContent).toContain("const retried = true;");
     });
     expect(loadEvent).toHaveBeenCalledTimes(2);
   });

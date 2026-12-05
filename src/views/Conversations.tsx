@@ -352,7 +352,7 @@ export const Conversations: React.FC = () => {
     [id, buildRequestConfig]
   );
 
-  // One event with its content (the code of a test run or a clipboard text).
+  // One event with its content (the code of a test run).
   // Fetched only when the instructor opens it.
   const loadSessionEvent = useCallback(
     async (sessionId: string, eventId: string): Promise<SessionEventRecord> => {

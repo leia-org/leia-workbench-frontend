@@ -5,7 +5,6 @@ import {
   ButtonBase,
   Chip,
   CircularProgress,
-  Collapse,
   Paper,
   Stack,
   Typography,
@@ -14,7 +13,6 @@ import PlayArrowRoundedIcon from "@mui/icons-material/PlayArrowRounded";
 import ContentCopyIcon from "@mui/icons-material/ContentCopy";
 import ContentCutIcon from "@mui/icons-material/ContentCut";
 import ContentPasteIcon from "@mui/icons-material/ContentPaste";
-import NotesIcon from "@mui/icons-material/Notes";
 import VisibilityOffOutlinedIcon from "@mui/icons-material/VisibilityOffOutlined";
 import { describeTestRun } from "../../lib/testRuns";
 import {
@@ -39,12 +37,12 @@ import {
   type SessionEventRecord,
   type TimelineMarker,
 } from "../../lib/events";
-import { MONO, TEST_STATUS_STYLE, chipSx, neutralChipSx } from "./eventStyles";
+import { TEST_STATUS_STYLE, chipSx, neutralChipSx } from "./eventStyles";
 import { TestRunCard } from "./TestRunCard";
 
 // Instructor view of what a student did in a session besides writing
-// messages: test runs of the code editor, what was copied, cut and pasted and
-// where, and when the student left the page. One section with a filter per
+// messages: test runs of the code editor, how much was copied, cut and pasted
+// and where (never the text), and when the student left the page. One section with a filter per
 // group and a renderer per type of event.
 
 const eventElementId = (id: string) => `session-event-${id}`;
@@ -188,15 +186,13 @@ type ContentState =
   | { status: "error" }
   | { status: "loaded"; content: string; truncated: boolean };
 
+// A copy, cut or paste: what is known about the text, never the text itself
+// (the workbench does not record it).
 const ClipboardCard: React.FC<{
   event: ClipboardEvent;
   formatDate: (s: string) => string;
   highlighted: boolean;
-  open: boolean;
-  onToggle: () => void;
-  content: ContentState | undefined;
-  onRetry: () => void;
-}> = ({ event, formatDate, highlighted, open, onToggle, content, onRetry }) => {
+}> = ({ event, formatDate, highlighted }) => {
   const payload = event.payload ?? ({} as ClipboardEvent["payload"]);
   const isPaste = event.type === "clipboard_paste";
   const origin = isPaste ? payload.origin : undefined;
@@ -253,98 +249,6 @@ const ClipboardCard: React.FC<{
           {match.sessionId && match.sessionId !== event.session ? " (in another stage)" : ""}
         </Typography>
       )}
-
-      {payload.preview ? (
-        <Box sx={{ mt: 0.75, px: 1, py: 0.75, borderRadius: 1, bgcolor: "surfaces.subtle" }}>
-          {/* Three lines at most; the padding stays outside so a fourth
-              line never peeks through it. */}
-          <Typography
-            component="pre"
-            sx={{
-              m: 0,
-              fontFamily: MONO,
-              fontSize: 12,
-              lineHeight: "18px",
-              color: "text.primary",
-              whiteSpace: "pre-wrap",
-              wordBreak: "break-word",
-              maxHeight: 54,
-              overflow: "hidden",
-            }}
-          >
-            {payload.preview}
-          </Typography>
-        </Box>
-      ) : null}
-
-      {event.hasContent && (
-        <>
-          <Button
-            size="small"
-            color="inherit"
-            startIcon={<NotesIcon sx={{ fontSize: 14 }} />}
-            onClick={onToggle}
-            sx={{ mt: 0.75, fontSize: 12, color: "text.secondary", textTransform: "none" }}
-          >
-            {open ? "Hide full text" : "View full text"}
-          </Button>
-          <Collapse in={open} unmountOnExit>
-            <Paper
-              variant="outlined"
-              sx={{
-                mt: 0.5,
-                borderRadius: 2,
-                bgcolor: "surfaces.subtle",
-                maxHeight: 420,
-                overflow: "auto",
-              }}
-            >
-              {content?.status === "loaded" ? (
-                <>
-                  <Typography
-                    component="pre"
-                    sx={{
-                      m: 0,
-                      px: 2,
-                      py: 1.5,
-                      fontFamily: MONO,
-                      fontSize: 12,
-                      lineHeight: 1.5,
-                      color: "text.primary",
-                      whiteSpace: "pre-wrap",
-                      wordBreak: "break-word",
-                    }}
-                  >
-                    {content.content || " "}
-                  </Typography>
-                  {content.truncated && (
-                    <Typography sx={{ fontSize: 11, color: "text.disabled", px: 2, pb: 1 }}>
-                      The text was longer than the stored limit and is cut here.
-                    </Typography>
-                  )}
-                </>
-              ) : (
-                <Stack direction="row" alignItems="center" gap={1} sx={{ p: 2 }}>
-                  {content?.status === "loading" && <CircularProgress size={14} />}
-                  <Typography
-                    sx={{
-                      fontSize: 12,
-                      color: content?.status === "error" ? "error.main" : "text.secondary",
-                    }}
-                  >
-                    {content?.status === "error" ? "The text could not be loaded." : "Loading text…"}
-                  </Typography>
-                  {content?.status === "error" && (
-                    <Button size="small" onClick={onRetry} sx={{ fontSize: 12 }}>
-                      Retry
-                    </Button>
-                  )}
-                </Stack>
-              )}
-            </Paper>
-          </Collapse>
-        </>
-      )}
     </Paper>
   );
 };
@@ -395,8 +299,8 @@ interface EventsSectionProps {
   /** That request failed. */
   error?: boolean;
   onRetry?: () => void;
-  /** Fetches one event with its content: the code of a test run or the
-   *  clipboard text. Called when the instructor opens it. */
+  /** Fetches one event with its content: the code of a test run. Called
+   *  when the instructor opens it. */
   loadEvent: (eventId: string) => Promise<SessionEventRecord>;
   formatDate: (s: string) => string;
   /** Entry to scroll to and highlight. `at` changes on every request so the
@@ -552,8 +456,6 @@ export const EventsSection: React.FC<EventsSectionProps> = ({
             );
           }
 
-          const { event } = item;
-          const content = contentById[event.id];
           if (item.kind === "clipboard") {
             return (
               <ClipboardCard
@@ -561,14 +463,12 @@ export const EventsSection: React.FC<EventsSectionProps> = ({
                 event={item.event}
                 formatDate={formatDate}
                 highlighted={highlightId === item.id}
-                open={Boolean(openIds[event.id])}
-                onToggle={() => toggleContent(event)}
-                content={content}
-                onRetry={() => void fetchContent(event.id)}
               />
             );
           }
 
+          const { event } = item;
+          const content = contentById[event.id];
           return (
             <TestRunCard
               key={item.id}

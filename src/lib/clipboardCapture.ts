@@ -2,7 +2,10 @@ import { loader } from "@monaco-editor/react";
 import { sessionEvents } from "./sessionEvents";
 import type { SessionEventSource, SessionEventsTracker } from "./sessionEvents";
 
-// Records what the student copies, cuts and pastes while a session runs.
+// Records that the student copies, cuts and pastes while a session runs, and
+// what is known about the text: its length and lines, where and how, and for
+// a paste whether it was copied inside the workbench. The text itself never
+// leaves the page (data protection): it is measured here and dropped.
 //
 // The listeners live on `document`, not on each component, so a new surface
 // only has to mark itself with `data-event-source`. Copy and cut are read
@@ -57,6 +60,9 @@ interface RingEntry {
 /** Line endings differ between surfaces (a textarea gives \n, the clipboard
  *  of Windows \r\n) without the text being any different. */
 export const normalizeClipboardText = (text: string): string => text.replace(/\r\n?/g, "\n");
+
+/** Lines of a text, whatever its line-ending style; 0 for no text. */
+export const countLines = (text: string): number => (text ? normalizeClipboardText(text).split("\n").length : 0);
 
 // cyrb53: a fast 53-bit string hash. Not cryptographic, and it need not be:
 // it only tells whether a pasted text is one of the last few copies.
@@ -382,10 +388,10 @@ export function createClipboardCapture(overrides: Partial<ClipboardCaptureDeps> 
         payload: {
           method: copy.method ?? "unknown",
           length: copy.text.length,
+          lines: countLines(copy.text),
           ...(copy.wholeLine ? { wholeLine: true } : {}),
           ...(copy.clipboardTypes?.length ? { clipboardTypes: copy.clipboardTypes } : {}),
         },
-        content: copy.text,
       });
       if (id) getRing().remember({ clientEventId: id, sessionId, source: copy.source, text: copy.text });
       return id || null;
@@ -438,12 +444,12 @@ export function createClipboardCapture(overrides: Partial<ClipboardCaptureDeps> 
         payload: {
           method: paste.method,
           length: paste.text.length,
+          lines: countLines(paste.text),
           ...(paste.wholeLine ? { wholeLine: true } : {}),
           ...(paste.clipboardTypes?.length ? { clipboardTypes: paste.clipboardTypes } : {}),
           origin,
           ...(classification.match ? { match: classification.match } : {}),
         },
-        ...(paste.text ? { content: paste.text } : {}),
       });
     }
 

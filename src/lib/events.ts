@@ -48,13 +48,14 @@ export interface ClipboardMatch {
   ageMs: number;
 }
 
+/** What is known about a clipboard text. The text itself is never recorded. */
 export interface ClipboardEventPayload {
   /** keyboard, menu, button or (pastes only) drop. */
   method: string;
+  /** Characters of the text. */
   length: number;
-  lines: number;
-  hash: string;
-  preview: string;
+  /** Lines of the text. */
+  lines?: number;
   wholeLine?: boolean;
   clipboardTypes?: string[];
   /** Pastes only: whether the text was copied inside the activity. */
@@ -94,7 +95,7 @@ interface SessionEventBase {
   /** When the backend received it. */
   createdAt: string;
   reportedToLeiaAt?: string | null;
-  /** Code of a test run or clipboard text. Only in a single-event response. */
+  /** Code of a test run. Only in a single-event response. */
   content?: string;
 }
 
@@ -170,9 +171,10 @@ export const clipboardMethodLabel = (method: string): string => lookup(CLIPBOARD
 
 const plural = (count: number, noun: string): string => `${count} ${noun}${count === 1 ? "" : "s"}`;
 
-/** "120 chars · 4 lines". */
+/** "120 chars · 4 lines" ("120 chars" when the lines are unknown). */
 export function describeClipboardSize(payload: Pick<ClipboardEventPayload, "length" | "lines">): string {
-  return `${plural(payload?.length ?? 0, "char")} · ${plural(payload?.lines ?? 0, "line")}`;
+  const chars = plural(payload?.length ?? 0, "char");
+  return typeof payload?.lines === "number" ? `${chars} · ${plural(payload.lines, "line")}` : chars;
 }
 
 /** "Pasted 120 chars in Chat input", "Copied 80 chars from Code editor". */

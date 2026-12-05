@@ -522,7 +522,7 @@ export const LiveDashboard = () => {
     [replicationId, buildRequestConfig]
   );
 
-  // One event with its content (the code of a test run or a clipboard text).
+  // One event with its content (the code of a test run).
   // Fetched only when it is opened.
   const loadSessionEvent = useCallback(
     async (sessionId: string, eventId: string): Promise<SessionEventRecord> => {

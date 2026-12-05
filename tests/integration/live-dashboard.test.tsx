@@ -263,12 +263,12 @@ const pasteEvent = (id: string, session: string, at: string) => ({
   ...eventBase(id, session, at),
   type: "clipboard_paste",
   source: "chat_input",
+  // Metadata only: the pasted text is never recorded.
+  hasContent: false,
   payload: {
     method: "keyboard",
     length: 120,
     lines: 4,
-    hash: "h",
-    preview: `pasted text of ${id}`,
     origin: "external",
   },
 });
@@ -495,27 +495,34 @@ describe("LiveDashboard session events", () => {
     expect(getSpy).toHaveBeenCalledWith(eventsUrl("s1"), expect.anything());
   });
 
-  test("the content of an event is requested when it is opened", async () => {
+  test("the code of a test run is requested when it is opened", async () => {
     const getSpy = mockBackend(
       [
         liveSession("s1", "alice@example.com", "2026-11-26T10:00:00Z", {
-          eventCounts: { clipboard_paste: 1 },
+          eventCounts: { test_run: 1, clipboard_paste: 1 },
         }),
       ],
-      { s1: [pasteEvent("paste-1", "s1", "2026-11-26T10:02:00.000Z")] },
-      { "paste-1": "the whole pasted text" }
+      {
+        s1: [
+          testRunEvent("run-1", "s1", "2026-11-26T10:01:00.000Z"),
+          pasteEvent("paste-1", "s1", "2026-11-26T10:02:00.000Z"),
+        ],
+      },
+      { "run-1": "function twoSum() { return [0, 1]; }" }
     );
 
     renderDashboard();
 
-    const button = await screen.findByRole("button", { name: "View full text" });
+    const button = await screen.findByRole("button", { name: "View code at this run" });
+    // A paste has no text to open.
+    expect(screen.queryByRole("button", { name: "View full text" })).toBeNull();
     fireEvent.click(button);
 
     await waitFor(() => {
-      expect(screen.getByText("the whole pasted text")).toBeTruthy();
+      expect(document.body.textContent).toContain("function twoSum() { return [0, 1]; }");
     });
     expect(getSpy).toHaveBeenCalledWith(
-      `${eventsUrl("s1")}/paste-1`,
+      `${eventsUrl("s1")}/run-1`,
       expect.objectContaining({
         headers: expect.objectContaining({ Authorization: "Bearer test-token" }),
       })

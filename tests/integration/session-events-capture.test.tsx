@@ -221,7 +221,7 @@ describe("clipboard capture on the page", () => {
 
     expect(tracker.track).toHaveBeenCalledWith("s1", expect.anything());
     expect(tracked).toEqual([
-      { type: "clipboard_copy", source: "chat_input", payload: { method: "menu", length: 5 }, content: "world" },
+      { type: "clipboard_copy", source: "chat_input", payload: { method: "menu", length: 5, lines: 1 } },
     ]);
   });
 
@@ -237,7 +237,7 @@ describe("clipboard capture on the page", () => {
     notes.setSelectionRange(0, 8);
     notes.dispatchEvent(clipboardEvent("cut"));
     expect(tracked).toEqual([
-      { type: "clipboard_cut", source: "notes", payload: { method: "menu", length: 8 }, content: "remember" },
+      { type: "clipboard_cut", source: "notes", payload: { method: "menu", length: 8, lines: 1 } },
     ]);
   });
 
@@ -268,7 +268,7 @@ describe("clipboard capture on the page", () => {
     ]);
   });
 
-  test("a paste brings the text, what the clipboard offered and where it came from", () => {
+  test("a paste records the size of the text, what the clipboard offered and where it came from, never the text", () => {
     const { tracked } = capture();
 
     textarea("Chat").dispatchEvent(
@@ -282,10 +282,10 @@ describe("clipboard capture on the page", () => {
         payload: {
           method: "menu",
           length: 22,
+          lines: 2,
           clipboardTypes: ["text/plain", "text/html"],
           origin: "external",
         },
-        content: "from the web\r\nline two",
       },
     ]);
   });
@@ -302,6 +302,7 @@ describe("clipboard capture on the page", () => {
     expect(tracked[1].payload).toEqual({
       method: "menu",
       length: 9,
+      lines: 1,
       clipboardTypes: ["text/plain"],
       origin: "internal",
       match: { clientEventId: "event-1", sessionId: "s1", source: "notes", kind: "exact", ageMs: expect.any(Number) },
@@ -348,7 +349,7 @@ describe("clipboard capture on the page", () => {
       {
         type: "clipboard_paste",
         source: "chat_input",
-        payload: { method: "menu", length: 0, clipboardTypes: ["Files"], origin: "external" },
+        payload: { method: "menu", length: 0, lines: 0, clipboardTypes: ["Files"], origin: "external" },
       },
     ]);
   });
@@ -363,10 +364,11 @@ describe("clipboard capture on the page", () => {
     fireEvent.dragEnd(textarea("Notes"));
     textarea("Chat").dispatchEvent(dropEvent({ "text/plain": "dragged in again" }));
 
-    expect(tracked.map((event) => [event.content, event.payload?.method, event.payload?.origin])).toEqual([
-      ["dragged in", "drop", "external"],
-      ["moved around", "drop", "internal"],
-      ["dragged in again", "drop", "external"],
+    // "dragged in", "moved around", "dragged in again".
+    expect(tracked.map((event) => [event.payload?.length, event.payload?.method, event.payload?.origin])).toEqual([
+      [10, "drop", "external"],
+      [12, "drop", "internal"],
+      [16, "drop", "external"],
     ]);
   });
 
@@ -449,8 +451,7 @@ describe("clipboard capture on the page", () => {
         {
           type: "clipboard_paste",
           source: "code_editor",
-          payload: { method: "keyboard", length: 12, clipboardTypes: ["text/plain"], origin: "external" },
-          content: "const x = 1;",
+          payload: { method: "keyboard", length: 12, lines: 1, clipboardTypes: ["text/plain"], origin: "external" },
         },
       ]);
     });
@@ -465,8 +466,7 @@ describe("clipboard capture on the page", () => {
         {
           type: "clipboard_paste",
           source: "code_editor",
-          payload: { method: "menu", length: 20, origin: "external" },
-          content: "pasted from the menu",
+          payload: { method: "menu", length: 20, lines: 1, origin: "external" },
         },
       ]);
     });
@@ -480,9 +480,9 @@ describe("clipboard capture on the page", () => {
       editor.paste("first");
       editor.paste("second");
 
-      expect(tracked.map((event) => [event.content, event.payload?.method])).toEqual([
-        ["first", "keyboard"],
-        ["second", "menu"],
+      expect(tracked.map((event) => [event.payload?.length, event.payload?.method])).toEqual([
+        ["first".length, "keyboard"],
+        ["second".length, "menu"],
       ]);
     });
 
@@ -494,7 +494,7 @@ describe("clipboard capture on the page", () => {
       vi.spyOn(Date, "now").mockReturnValue(Date.now() + 600);
       editor.paste("applied from the menu");
 
-      expect(tracked.map((event) => event.content)).toEqual(["not applied", "applied from the menu"]);
+      expect(tracked.map((event) => event.payload?.length)).toEqual(["not applied".length, "applied from the menu".length]);
     });
 
     test("an edit by the LEIA's applyDiff tool is not a paste", () => {
@@ -532,7 +532,8 @@ describe("clipboard capture on the page", () => {
         { text: "same", range: { startLineNumber: 1, startColumn: 1 } },
       ]);
 
-      expect(tracked.map((event) => event.content)).toEqual(["first\nsecond\nthird", "same"]);
+      // "first\nsecond\nthird" and "same".
+      expect(tracked.map((event) => [event.payload?.length, event.payload?.lines])).toEqual([[18, 3], [4, 1]]);
     });
 
     test("a copy takes what Monaco put on the clipboard, and knows a whole-line copy", () => {
@@ -555,10 +556,10 @@ describe("clipboard capture on the page", () => {
         payload: {
           method: "keyboard",
           length: 18,
+          lines: 2,
           wholeLine: true,
           clipboardTypes: ["text/plain", "vscode-editor-data"],
         },
-        content: "    return total;\n",
       });
       expect(tracked[1].payload).toMatchObject({ origin: "internal", match: { source: "code_editor", kind: "exact" } });
     });
@@ -599,9 +600,9 @@ describe("clipboard capture on the page", () => {
       late.dispose();
       expect(late.listeners()).toBe(0);
 
-      expect(tracked.map((event) => [event.content, event.source])).toEqual([
-        ["found on focus", "code_editor"],
-        ["created afterwards", "other"],
+      expect(tracked.map((event) => [event.payload?.length, event.source])).toEqual([
+        ["found on focus".length, "code_editor"],
+        ["created afterwards".length, "other"],
       ]);
     });
   });
@@ -609,21 +610,32 @@ describe("clipboard capture on the page", () => {
 
 describe("session events in the student views", () => {
   const fetchMock = vi.fn();
+  // jsdom has no navigator.sendBeacon: the views get this one.
+  const beaconMock = vi.fn();
   const calls: string[] = [];
 
   const sentEvents = (): SessionEventWire[] =>
-    fetchMock.mock.calls
-      .filter(([url]) => String(url).endsWith("/events"))
-      .flatMap(([, init]) => JSON.parse(String((init as RequestInit).body)).events);
+    [
+      ...beaconMock.mock.calls.map(([, body]) => body),
+      ...fetchMock.mock.calls
+        .filter(([url]) => String(url).endsWith("/events"))
+        .map(([, init]) => (init as RequestInit).body),
+    ].flatMap((body) => JSON.parse(String(body)).events);
 
   beforeEach(() => {
     calls.length = 0;
     fetchMock.mockReset();
     fetchMock.mockImplementation(async (url: string) => {
       calls.push(`fetch ${new URL(url).pathname}`);
-      return { status: 200, json: async () => ({ results: [] }) };
+      return { status: 202, json: async () => ({ accepted: 0, rejected: [] }) };
     });
     vi.stubGlobal("fetch", fetchMock);
+    beaconMock.mockReset();
+    beaconMock.mockImplementation((url: string) => {
+      calls.push(`beacon ${new URL(url).pathname}`);
+      return true;
+    });
+    Object.defineProperty(navigator, "sendBeacon", { configurable: true, writable: true, value: beaconMock });
     vi.spyOn(axios, "post").mockImplementation(async (url: string) => {
       calls.push(`post ${new URL(url).pathname}`);
       return { status: 200, data: { finishedAt: "2026-11-26T10:30:00Z" } };
@@ -633,6 +645,7 @@ describe("session events in the student views", () => {
   // Nothing may be left queued for the next test.
   afterEach(async () => {
     await sessionEvents.flush();
+    Reflect.deleteProperty(navigator, "sendBeacon");
   });
 
   const codeEditorWidget = {
@@ -704,11 +717,13 @@ describe("session events in the student views", () => {
     expect(input.getAttribute("data-event-source")).toBe("chat_input");
     fireEvent.keyDown(input, { key: "v", ctrlKey: true });
     input.dispatchEvent(clipboardEvent("paste", { "text/plain": "an answer from elsewhere" }));
+    // Clipboard events wait for the next batch.
+    expect(beaconMock).not.toHaveBeenCalled();
+    await sessionEvents.flush();
 
-    expect(fetchMock).toHaveBeenCalledWith(
-      "http://backend.test/api/v1/interactions/chat-on/events",
-      expect.objectContaining({ method: "POST", keepalive: true }),
-    );
+    expect(beaconMock).toHaveBeenCalledWith("http://backend.test/api/v1/interactions/chat-on/events", expect.any(String));
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(JSON.stringify(beaconMock.mock.calls)).not.toContain("an answer from elsewhere");
     expect(sentEvents()).toEqual([
       {
         clientEventId: expect.stringMatching(/\S{8,}/),
@@ -718,8 +733,7 @@ describe("session events in the student views", () => {
         view: "chat",
         clientAt: expect.stringMatching(/^\d{4}-\d{2}-\d{2}T/),
         seq: expect.any(Number),
-        payload: { method: "keyboard", length: 24, clipboardTypes: ["text/plain"], origin: "external" },
-        content: "an answer from elsewhere",
+        payload: { method: "keyboard", length: 24, lines: 1, clipboardTypes: ["text/plain"], origin: "external" },
       },
     ]);
   });
@@ -733,6 +747,7 @@ describe("session events in the student views", () => {
 
     expect(localStorage.getItem("eventsEnabled")).toBe("false");
     expect(fetchMock).not.toHaveBeenCalled();
+    expect(beaconMock).not.toHaveBeenCalled();
   });
 
   test("Chat sends a test run as an event, and to the old endpoint only without events", async () => {
@@ -763,6 +778,7 @@ describe("session events in the student views", () => {
 
     await waitFor(() => expect(calls).toContain("post /api/v1/interactions/chat-legacy/test-runs"));
     expect(fetchMock).not.toHaveBeenCalled();
+    expect(beaconMock).not.toHaveBeenCalled();
   });
 
   test("a student who declined the consent is not observed, but test runs are kept", async () => {
@@ -811,6 +827,7 @@ describe("session events in the student views", () => {
 
     expect(sessionEvents.accepts("chat-pending", "test_run")).toBe(false);
     expect(fetchMock).not.toHaveBeenCalled();
+    expect(beaconMock).not.toHaveBeenCalled();
   });
 
   test("Chat sends what is queued before finishing the session, then stops", async () => {
@@ -819,11 +836,12 @@ describe("session events in the student views", () => {
 
     sessionEvents.track("chat-finish", { type: "page_leave", source: "page", payload: { reason: "blur" } });
     expect(fetchMock).not.toHaveBeenCalled();
+    expect(beaconMock).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("button", { name: "Finish activity" }));
 
     await screen.findByRole("heading", { name: /complete/i });
     expect(calls).toEqual([
-      "fetch /api/v1/interactions/chat-finish/events",
+      "beacon /api/v1/interactions/chat-finish/events",
       "post /api/v1/interactions/chat-finish/finish",
     ]);
     expect(sessionEvents.accepts("chat-finish", "clipboard_paste")).toBe(false);
@@ -846,15 +864,16 @@ describe("session events in the student views", () => {
     await waitFor(() => expect(sessionEvents.accepts("edit-on", "clipboard_paste")).toBe(true));
 
     monaco.state.editors[0].paste("a whole solution");
+    await sessionEvents.flush();
     expect(sentEvents()).toEqual([
       expect.objectContaining({
         type: "clipboard_paste",
         source: "solution_editor",
         view: "edit",
-        payload: { method: "menu", length: 16, origin: "external" },
-        content: "a whole solution",
+        payload: { method: "menu", length: 16, lines: 1, origin: "external" },
       }),
     ]);
+    expect(sentEvents()[0]).not.toHaveProperty("content");
 
     calls.length = 0;
     sessionEvents.track("edit-on", { type: "page_leave", source: "page", payload: { reason: "blur" } });
@@ -863,7 +882,7 @@ describe("session events in the student views", () => {
 
     fireEvent.click(await screen.findByRole("button", { name: "Back to home" }));
     expect(calls).toEqual([
-      "fetch /api/v1/interactions/edit-on/events",
+      "beacon /api/v1/interactions/edit-on/events",
       "post /api/v1/interactions/edit-on/result",
     ]);
     expect(sessionEvents.accepts("edit-on", "clipboard_paste")).toBe(false);
@@ -885,6 +904,7 @@ describe("session events in the student views", () => {
 
     expect(sessionEvents.accepts("edit-off", "clipboard_paste")).toBe(false);
     expect(fetchMock).not.toHaveBeenCalled();
+    expect(beaconMock).not.toHaveBeenCalled();
   });
 
   test("the Copy button of the previous solution is a copy, and pasting it is internal", async () => {
@@ -903,9 +923,14 @@ describe("session events in the student views", () => {
     );
 
     fireEvent.click(await screen.findByRole("button", { name: "Copy submitted solution" }));
-    await waitFor(() => expect(sentEvents()).toHaveLength(1));
+    // The copy is recorded once the clipboard has taken the text.
+    await waitFor(async () => {
+      await sessionEvents.flush();
+      expect(sentEvents()).toHaveLength(1);
+    });
     const notes = screen.getByPlaceholderText("Write your notes here...");
     notes.dispatchEvent(clipboardEvent("paste", { "text/plain": "my stage one answer" }));
+    // Stopping sends what is left.
     stopCapture();
     stopTracker();
 
@@ -914,9 +939,9 @@ describe("session events in the student views", () => {
     expect(copied).toMatchObject({
       type: "clipboard_copy",
       source: "previous_solution",
-      payload: { method: "button", length: 19 },
-      content: "my stage one answer",
+      payload: { method: "button", length: 19, lines: 1 },
     });
+    expect(JSON.stringify(sentEvents())).not.toContain("my stage one answer");
     expect(pasted).toMatchObject({
       type: "clipboard_paste",
       source: "notes",

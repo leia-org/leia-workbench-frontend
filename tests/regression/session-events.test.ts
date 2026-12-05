@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import {
-  BATCH_DELAY_MS,
-  BATCH_MAX_EVENTS,
+  BEACON_MAX_BYTES,
+  FLUSH_INTERVAL_MS,
+  FLUSH_MAX_EVENTS,
   KEEPALIVE_BUDGET_BYTES,
   MAX_CONTENT_LENGTH,
   REQUEST_TIMEOUT_MS,
@@ -39,29 +40,37 @@ afterEach(() => {
 
 interface SentRequest {
   url: string;
+  /** A beacon, or fetch when the browser has none or refuses it. */
+  via: 'beacon' | 'fetch';
   keepalive: boolean;
+  contentType?: string;
   body: { sentAt: string; events: SessionEventWire[] };
 }
 
 type Responder = (request: SentRequest) => SessionEventsResponse | Promise<SessionEventsResponse>;
 
 const ok: Responder = (request) => ({
-  status: 200,
-  json: async () => ({
-    results: request.body.events.map((event) => ({ clientEventId: event.clientEventId, status: 'stored' })),
-  }),
+  status: 202,
+  json: async () => ({ accepted: request.body.events.length, rejected: [] }),
 });
 
-function setup(responder: Responder = ok) {
+function setup(responder: Responder = ok, { beacon = true }: { beacon?: boolean } = {}) {
   const requests: SentRequest[] = [];
-  const state: { responder: Responder; hide: (() => void) | null } = { responder, hide: null };
+  const state: { responder: Responder; hide: (() => void) | null; beacon: boolean } = { responder, hide: null, beacon };
   let nextId = 0;
   const warn = vi.fn();
   const tracker = createSessionEventsTracker({
+    sendBeacon: (url, body) => {
+      if (!state.beacon) return false;
+      requests.push({ url, via: 'beacon', keepalive: true, body: JSON.parse(body) });
+      return true;
+    },
     fetch: async (url, init) => {
       const request: SentRequest = {
         url,
+        via: 'fetch',
         keepalive: init.keepalive === true,
+        contentType: (init.headers as Record<string, string> | undefined)?.['Content-Type'],
         body: JSON.parse(String(init.body)),
       };
       requests.push(request);
@@ -81,29 +90,41 @@ function setup(responder: Responder = ok) {
 }
 
 const leave: SessionEventInput = { type: 'page_leave', source: 'page', payload: { reason: 'blur' } };
-const paste = (content: string): SessionEventInput => ({
+// Something that cannot wait for the batch window, told apart by its tag.
+const urgent = (tag: string): SessionEventInput => ({ ...leave, payload: { reason: 'hidden', tag }, urgent: true });
+const tags = (request: SentRequest) => request.body.events.map((event) => event.payload?.tag);
+const paste = (length: number): SessionEventInput => ({
   type: 'clipboard_paste',
   source: 'chat_input',
-  payload: { method: 'keyboard', length: content.length, origin: 'external' },
-  content,
+  payload: { method: 'keyboard', length, lines: 1, origin: 'external' },
 });
+const run = (code: string): SessionEventInput => ({
+  type: 'test_run',
+  source: 'code_editor',
+  urgent: true,
+  payload: { language: 'javascript' },
+  content: code,
+});
+const sized = (bytes: number): SessionEventInput => ({ ...leave, payload: { reason: 'blur', filler: 'x'.repeat(bytes) } });
 const ids = (request: SentRequest) => request.body.events.map((event) => event.clientEventId);
+const byteSize = (request: SentRequest) => new TextEncoder().encode(JSON.stringify(request.body)).length;
 
 describe('session events tracker — batches', () => {
-  test('holds light events for the batch window and sends them together', async () => {
+  test('holds events for the batch window and sends them together in one beacon', async () => {
     const { tracker, requests } = setup();
     tracker.start('s1', { view: 'chat', observe: true });
 
     const first = tracker.track('s1', leave);
     await vi.advanceTimersByTimeAsync(500);
     const second = tracker.track('s1', { type: 'page_return', source: 'page', payload: { awayMs: 500 } });
-    await vi.advanceTimersByTimeAsync(BATCH_DELAY_MS - 501);
+    await vi.advanceTimersByTimeAsync(FLUSH_INTERVAL_MS - 501);
     expect(requests).toHaveLength(0);
 
     await vi.advanceTimersByTimeAsync(1);
     expect(requests).toHaveLength(1);
+    expect(requests[0].via).toBe('beacon');
     expect(requests[0].url).toBe('http://backend.test/api/v1/interactions/s1/events');
-    expect(requests[0].body.sentAt).toBe('2026-11-26T10:00:02.000Z');
+    expect(requests[0].body.sentAt).toBe('2026-11-26T10:00:05.000Z');
     expect(requests[0].body.events).toEqual([
       {
         clientEventId: first,
@@ -127,59 +148,78 @@ describe('session events tracker — batches', () => {
       },
     ]);
 
-    // Stored events are not sent again.
-    await vi.advanceTimersByTimeAsync(10 * BATCH_DELAY_MS);
+    // A beacon the browser took is not sent again, and nothing is left waiting.
+    await vi.advanceTimersByTimeAsync(10 * FLUSH_INTERVAL_MS);
     expect(requests).toHaveLength(1);
     expect(vi.getTimerCount()).toBe(0);
   });
 
-  test('sends at once an event that carries content, with what was waiting', () => {
+  test('clipboard events wait for the batch like any other: they carry no text', async () => {
     const { tracker, requests } = setup();
     tracker.start('s1', { view: 'chat', observe: true });
 
+    tracker.track('s1', paste(11));
+    tracker.track('s1', { type: 'clipboard_copy', source: 'notes', payload: { method: 'menu', length: 4, lines: 1 } });
+    expect(requests).toHaveLength(0);
+
+    await vi.advanceTimersByTimeAsync(FLUSH_INTERVAL_MS);
+    expect(requests).toHaveLength(1);
+    expect(requests[0].body.events.map((event) => [event.type, event.payload?.length])).toEqual([
+      ['clipboard_paste', 11],
+      ['clipboard_copy', 4],
+    ]);
+    expect(requests[0].body.events.every((event) => !('content' in event))).toBe(true);
+  });
+
+  test('sends at once an urgent event, with what was waiting', () => {
+    const { tracker, requests } = setup();
+    tracker.start('s1', { view: 'chat', observe: true });
+
+    tracker.track('s1', paste(3));
+    tracker.track('s1', urgent('leaving'));
+
+    expect(requests).toHaveLength(1);
+    expect(requests[0].body.events.map((event) => event.type)).toEqual(['clipboard_paste', 'page_leave']);
+  });
+
+  test(`does not wait for the window once ${FLUSH_MAX_EVENTS} events are queued`, () => {
+    const { tracker, requests } = setup();
+    tracker.start('s1', { view: 'chat', observe: true });
+
+    for (let i = 0; i < FLUSH_MAX_EVENTS - 1; i++) tracker.track('s1', leave);
+    expect(requests).toHaveLength(0);
     tracker.track('s1', leave);
-    expect(requests).toHaveLength(0);
-    tracker.track('s1', paste('pasted text'));
 
     expect(requests).toHaveLength(1);
-    expect(requests[0].body.events.map((event) => event.type)).toEqual(['page_leave', 'clipboard_paste']);
-    expect(requests[0].body.events[1].content).toBe('pasted text');
+    expect(requests[0].body.events).toHaveLength(FLUSH_MAX_EVENTS);
   });
 
-  test('sends at once an urgent event', () => {
+  test('does not wait once a beacon is full, and keeps every beacon under the limit', () => {
     const { tracker, requests } = setup();
     tracker.start('s1', { view: 'chat', observe: true });
 
-    tracker.track('s1', { ...leave, payload: { reason: 'hidden' }, urgent: true });
+    tracker.track('s1', sized(25000));
+    tracker.track('s1', sized(25000));
+    expect(requests).toHaveLength(0);
+    tracker.track('s1', sized(25000));
 
-    expect(requests).toHaveLength(1);
+    expect(requests.map((request) => [request.via, request.body.events.length])).toEqual([
+      ['beacon', 2],
+      ['beacon', 1],
+    ]);
+    for (const request of requests) expect(byteSize(request)).toBeLessThanOrEqual(BEACON_MAX_BYTES);
   });
 
-  test('does not wait for the window once twenty events are queued', () => {
+  test('an event too big for a beacon goes with fetch, as text/plain', async () => {
     const { tracker, requests } = setup();
     tracker.start('s1', { view: 'chat', observe: true });
 
-    for (let i = 0; i < BATCH_MAX_EVENTS - 1; i++) tracker.track('s1', leave);
-    expect(requests).toHaveLength(0);
-    tracker.track('s1', leave);
-
-    expect(requests).toHaveLength(1);
-    expect(requests[0].body.events).toHaveLength(BATCH_MAX_EVENTS);
-  });
-
-  test('does not wait for the window once the queue is heavy, and splits oversized batches', async () => {
-    const { tracker, requests } = setup();
-    tracker.start('s1', { view: 'chat', observe: true });
-    const heavy = (): SessionEventInput => ({ ...leave, payload: { reason: 'blur', filler: 'x'.repeat(100000) } });
-
-    tracker.track('s1', heavy());
-    tracker.track('s1', heavy());
-    expect(requests).toHaveLength(0);
-    tracker.track('s1', heavy());
-
-    // 300 kB waiting: sent now, in requests of at most 250 kB.
-    expect(requests.map((request) => request.body.events.length)).toEqual([2, 1]);
+    tracker.track('s1', run('x'.repeat(MAX_CONTENT_LENGTH)));
     await vi.advanceTimersByTimeAsync(0);
+
+    expect(requests.map((request) => request.via)).toEqual(['fetch']);
+    expect(requests[0].contentType).toBe('text/plain;charset=UTF-8');
+    expect(requests[0].keepalive).toBe(false);
   });
 
   test('keeps each event in the request of its own session', async () => {
@@ -216,8 +256,8 @@ describe('session events tracker — batches', () => {
     tracker.start('s1', { view: 'chat', observe: false });
 
     tracker.track('s1', leave);
-    tracker.track('s1', paste('private'));
-    tracker.track('s1', { type: 'test_run', source: 'code_editor', payload: { language: 'python' }, content: 'def f(): pass' });
+    tracker.track('s1', paste(7));
+    tracker.track('s1', run('def f(): pass'));
     await tracker.flush();
 
     expect(tracker.accepts('s1', 'clipboard_paste')).toBe(false);
@@ -226,23 +266,20 @@ describe('session events tracker — batches', () => {
     expect(requests[0].body.events.map((event) => event.type)).toEqual(['test_run']);
   });
 
-  test('cuts content beyond the server limit and keeps its original length', async () => {
+  test('cuts code beyond the server limit and flags it', async () => {
     const { tracker, requests } = setup();
     tracker.start('s1', { view: 'chat', observe: true });
-    const long = 'a'.repeat(MAX_CONTENT_LENGTH + 250);
 
-    tracker.track('s1', { type: 'clipboard_copy', source: 'notes', payload: { method: 'menu', length: long.length }, content: long });
-    tracker.track('s1', { type: 'clipboard_copy', source: 'notes', payload: { method: 'menu' }, content: long });
-    tracker.track('s1', paste('short'));
+    tracker.track('s1', run('a'.repeat(MAX_CONTENT_LENGTH + 250)));
+    tracker.track('s1', run('short'));
     await tracker.flush();
 
     const events = requests.flatMap((request) => request.body.events);
     expect(events[0].content).toHaveLength(MAX_CONTENT_LENGTH);
     expect(events[0].contentTruncated).toBe(true);
-    expect(events[0].payload).toEqual({ method: 'menu', length: MAX_CONTENT_LENGTH + 250 });
-    expect(events[1].payload).toEqual({ method: 'menu', length: MAX_CONTENT_LENGTH + 250 });
-    expect(events[2].content).toBe('short');
-    expect(events[2]).not.toHaveProperty('contentTruncated');
+    expect(events[0].payload).toEqual({ language: 'javascript' });
+    expect(events[1].content).toBe('short');
+    expect(events[1]).not.toHaveProperty('contentTruncated');
   });
 
   test('a session is tracked until every start has been stopped, and stopping sends what is left', async () => {
@@ -259,7 +296,7 @@ describe('session events tracker — batches', () => {
     stopSecond();
     expect(tracker.accepts('s1', 'page_leave')).toBe(false);
     expect(state.hide).toBeNull();
-    expect(requests).toHaveLength(1);
+    expect(requests.map((request) => request.via)).toEqual(['beacon']);
 
     tracker.track('s1', leave);
     await tracker.flush();
@@ -267,14 +304,31 @@ describe('session events tracker — batches', () => {
   });
 });
 
-describe('session events tracker — failures', () => {
+describe('session events tracker — without a beacon', () => {
+  test('a batch the browser refuses as a beacon goes with fetch', async () => {
+    const { tracker, requests, state } = setup();
+    tracker.start('s1', { view: 'chat', observe: true });
+
+    state.beacon = false;
+    tracker.track('s1', urgent('refused'));
+    await vi.advanceTimersByTimeAsync(0);
+    state.beacon = true;
+    tracker.track('s1', urgent('taken'));
+
+    expect(requests.map((request) => [request.via, tags(request)])).toEqual([
+      ['fetch', ['refused']],
+      ['beacon', ['taken']],
+    ]);
+    expect(requests[0].keepalive).toBe(true);
+  });
+
   test('retries once after a network failure', async () => {
     const { tracker, requests, state } = setup(() => {
       throw new TypeError('Failed to fetch');
-    });
+    }, { beacon: false });
     tracker.start('s1', { view: 'chat', observe: true });
 
-    tracker.track('s1', paste('kept'));
+    tracker.track('s1', urgent('kept'));
     await vi.advanceTimersByTimeAsync(0);
     expect(requests).toHaveLength(1);
 
@@ -290,10 +344,10 @@ describe('session events tracker — failures', () => {
   });
 
   test('gives up after the second server error', async () => {
-    const { tracker, requests, warn } = setup(() => ({ status: 503 }));
+    const { tracker, requests, warn } = setup(() => ({ status: 503 }), { beacon: false });
     tracker.start('s1', { view: 'chat', observe: true });
 
-    tracker.track('s1', paste('lost'));
+    tracker.track('s1', urgent('lost'));
     await vi.advanceTimersByTimeAsync(RETRY_DELAY_MS);
     expect(requests).toHaveLength(2);
 
@@ -302,39 +356,39 @@ describe('session events tracker — failures', () => {
     expect(warn).toHaveBeenCalledWith('1 session event(s) could not be recorded');
 
     // Later events are still attempted.
-    tracker.track('s1', paste('next'));
+    tracker.track('s1', urgent('next'));
     expect(requests).toHaveLength(3);
     await vi.advanceTimersByTimeAsync(RETRY_DELAY_MS);
   });
 
   test('an event waiting for its retry is not resent by an earlier batch', async () => {
-    const { tracker, requests, state } = setup(() => ({ status: 500 }));
+    const { tracker, requests, state } = setup(() => ({ status: 500 }), { beacon: false });
     tracker.start('s1', { view: 'chat', observe: true });
 
-    tracker.track('s1', paste('first'));
+    tracker.track('s1', urgent('first'));
     await vi.advanceTimersByTimeAsync(100);
     state.responder = ok;
-    tracker.track('s1', paste('second'));
+    tracker.track('s1', urgent('second'));
     await vi.advanceTimersByTimeAsync(0);
 
-    expect(requests.map((request) => request.body.events.map((event) => event.content))).toEqual([['first'], ['second']]);
+    expect(requests.map(tags)).toEqual([['first'], ['second']]);
     await vi.advanceTimersByTimeAsync(RETRY_DELAY_MS);
-    expect(requests[2].body.events.map((event) => event.content)).toEqual(['first']);
+    expect(tags(requests[2])).toEqual(['first']);
   });
 
   test('a 404 switches the session off: the feature is not offered', async () => {
-    const { tracker, requests } = setup(() => ({ status: 404 }));
+    const { tracker, requests } = setup(() => ({ status: 404 }), { beacon: false });
     tracker.start('s1', { view: 'chat', observe: true });
     tracker.start('s2', { view: 'chat', observe: true });
 
     tracker.track('s1', leave);
-    tracker.track('s1', paste('one'));
+    tracker.track('s1', urgent('one'));
     await vi.advanceTimersByTimeAsync(0);
     expect(requests).toHaveLength(1);
     expect(tracker.accepts('s1', 'clipboard_paste')).toBe(false);
     expect(tracker.accepts('s1', 'test_run')).toBe(false);
 
-    tracker.track('s1', paste('two'));
+    tracker.track('s1', urgent('two'));
     await vi.advanceTimersByTimeAsync(60000);
     expect(requests).toHaveLength(1);
 
@@ -345,35 +399,37 @@ describe('session events tracker — failures', () => {
   });
 
   test.each([400, 403, 413])('a %i is final: no retry', async (status) => {
-    const { tracker, requests } = setup(() => ({ status }));
+    const { tracker, requests } = setup(() => ({ status }), { beacon: false });
     tracker.start('s1', { view: 'chat', observe: true });
 
-    tracker.track('s1', paste('text'));
+    tracker.track('s1', urgent('text'));
     await vi.advanceTimersByTimeAsync(60000);
 
     expect(requests).toHaveLength(1);
     expect(tracker.accepts('s1', 'clipboard_paste')).toBe(true);
   });
 
-  test('reports rejected events by id and reason only', async () => {
+  test.each([
+    ['as the backend lists them', (id: string) => ({ accepted: 0, rejected: [{ clientEventId: id, reason: 'cap_reached' }] })],
+    ['as an earlier backend answered', (id: string) => ({ results: [{ clientEventId: id, status: 'rejected', reason: 'cap_reached' }] })],
+  ])('reports rejected events by id and reason only, %s', async (_label, answer) => {
     const { tracker, warn } = setup((request) => ({
-      status: 200,
-      json: async () => ({
-        results: [{ clientEventId: request.body.events[0].clientEventId, status: 'rejected', reason: 'cap_reached' }],
-      }),
-    }));
+      status: 202,
+      json: async () => answer(request.body.events[0].clientEventId),
+    }), { beacon: false });
     tracker.start('s1', { view: 'chat', observe: true });
 
-    tracker.track('s1', paste('secret text'));
+    tracker.track('s1', urgent('private tag'));
     await tracker.flush();
 
     expect(warn).toHaveBeenCalledWith('Session events rejected', [{ clientEventId: 'event-1', reason: 'cap_reached' }]);
-    expect(JSON.stringify(warn.mock.calls)).not.toContain('secret text');
+    expect(JSON.stringify(warn.mock.calls)).not.toContain('private tag');
   });
 
   test('a request that never answers is abandoned and retried', async () => {
     let attempts = 0;
     const tracker = createSessionEventsTracker({
+      sendBeacon: () => false,
       // Like the real fetch: pending until it is aborted.
       fetch: (_url, init) =>
         new Promise<SessionEventsResponse>((_resolve, reject) => {
@@ -386,7 +442,7 @@ describe('session events tracker — failures', () => {
     });
     tracker.start('s1', { view: 'chat', observe: true });
 
-    tracker.track('s1', paste('slow'));
+    tracker.track('s1', urgent('slow'));
     await vi.advanceTimersByTimeAsync(REQUEST_TIMEOUT_MS - 1);
     expect(attempts).toBe(1);
     await vi.advanceTimersByTimeAsync(1 + RETRY_DELAY_MS);
@@ -397,23 +453,22 @@ describe('session events tracker — failures', () => {
 });
 
 describe('session events tracker — leaving the page', () => {
-  test('sends what is queued when the page is hidden, in a request that outlives it', () => {
+  test('sends what is queued when the page is hidden, as a beacon that outlives it', () => {
     const { tracker, requests, state } = setup();
     tracker.start('s1', { view: 'chat', observe: true });
 
     tracker.track('s1', leave);
-    tracker.track('s1', leave);
+    tracker.track('s1', paste(5));
     state.hide?.();
 
     expect(requests).toHaveLength(1);
-    expect(requests[0].keepalive).toBe(true);
+    expect(requests[0].via).toBe('beacon');
     expect(requests[0].body.events).toHaveLength(2);
   });
 
-  test('fills the keepalive budget first and sends the rest as ordinary requests', () => {
-    const { tracker, requests, state } = setup();
+  test('without beacons, fills the keepalive budget first and sends the rest as ordinary requests', () => {
+    const { tracker, requests, state } = setup(ok, { beacon: false });
     tracker.start('s1', { view: 'chat', observe: true });
-    const sized = (bytes: number): SessionEventInput => ({ ...leave, payload: { reason: 'blur', filler: 'x'.repeat(bytes) } });
 
     tracker.track('s1', sized(25000));
     tracker.track('s1', sized(25000));
@@ -424,43 +479,43 @@ describe('session events tracker — leaving the page', () => {
       [2, true],
       [1, false],
     ]);
-    const bytes = new TextEncoder().encode(JSON.stringify(requests[0].body)).length;
-    expect(bytes).toBeLessThanOrEqual(KEEPALIVE_BUDGET_BYTES);
+    expect(byteSize(requests[0])).toBeLessThanOrEqual(KEEPALIVE_BUDGET_BYTES);
   });
 
-  test('a small request is always sent so that closing the tab cannot cancel it', () => {
-    const { tracker, requests } = setup();
+  test('without beacons, a small request is always sent so that closing the tab cannot cancel it', () => {
+    const { tracker, requests } = setup(ok, { beacon: false });
     tracker.start('s1', { view: 'chat', observe: true });
 
-    tracker.track('s1', paste('pasted just before closing'));
-    tracker.track('s1', paste('x'.repeat(MAX_CONTENT_LENGTH)));
+    tracker.track('s1', urgent('just before closing'));
+    tracker.track('s1', run('x'.repeat(MAX_CONTENT_LENGTH)));
 
     expect(requests.map((request) => request.keepalive)).toEqual([true, false]);
   });
 
-  test('the budget is released when a request settles', async () => {
-    const { tracker, requests } = setup();
+  test('without beacons, the budget is released when a request settles', async () => {
+    const { tracker, requests } = setup(ok, { beacon: false });
     tracker.start('s1', { view: 'chat', observe: true });
 
-    tracker.track('s1', paste('x'.repeat(40000)));
-    tracker.track('s1', paste('y'.repeat(40000)));
+    tracker.track('s1', run('x'.repeat(40000)));
+    tracker.track('s1', run('y'.repeat(40000)));
     await tracker.flush();
-    tracker.track('s1', paste('z'.repeat(40000)));
+    tracker.track('s1', run('z'.repeat(40000)));
 
     expect(requests.map((request) => request.keepalive)).toEqual([true, false, true]);
   });
 
   test('does not wait for a retry when the page is going away', async () => {
-    const { tracker, requests, state } = setup(() => ({ status: 500 }));
+    const { tracker, requests, state } = setup(() => ({ status: 500 }), { beacon: false });
     tracker.start('s1', { view: 'chat', observe: true });
 
-    tracker.track('s1', paste('text'));
+    tracker.track('s1', urgent('text'));
     await vi.advanceTimersByTimeAsync(10);
     state.responder = ok;
+    state.beacon = true;
     state.hide?.();
     await vi.advanceTimersByTimeAsync(0);
 
-    expect(requests).toHaveLength(2);
+    expect(requests.map((request) => request.via)).toEqual(['fetch', 'beacon']);
     await vi.advanceTimersByTimeAsync(RETRY_DELAY_MS);
     expect(requests).toHaveLength(2);
   });
@@ -531,6 +586,8 @@ describe('testRunEventInput — a test run as an event', () => {
     expect(input.content).toHaveLength(MAX_CONTENT_LENGTH);
     expect(input.contentTruncated).toBe(true);
     expect(input.actor).toBe('student');
+    // The LEIA is told about it with the next message: it does not wait for the batch.
+    expect(input.urgent).toBe(true);
   });
 });
 
