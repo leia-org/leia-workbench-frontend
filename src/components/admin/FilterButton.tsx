@@ -23,6 +23,7 @@ export interface FilterGroup {
   id: string;
   label: string;
   options: FilterOption[];
+  singleSelect?: boolean;
 }
 
 export type FilterState = Record<string, string[]>;
@@ -51,6 +52,7 @@ interface FilterButtonProps {
   /** Optional helper used by callers to display the number of items that
    *  pass the current filter — purely cosmetic. */
   matchedCount?: number;
+  thereAreMore?: boolean;
 }
 
 const countActive = (state: FilterState): number =>
@@ -64,6 +66,7 @@ export const FilterButton: React.FC<FilterButtonProps> = ({
   sortValue,
   onSortChange,
   matchedCount,
+  thereAreMore,
 }) => {
   const [anchorEl, setAnchorEl] = useState<HTMLElement | null>(null);
   const open = Boolean(anchorEl);
@@ -72,13 +75,16 @@ export const FilterButton: React.FC<FilterButtonProps> = ({
   const hasSortControls = Boolean(sortOptions && sortOptions.length > 0 && sortValue && onSortChange);
 
   const toggleOption = (groupId: string, optionValue: string) => {
+    const group = groups.find((item) => item.id === groupId);
     const current = value[groupId] ?? [];
     const exists = current.includes(optionValue);
     const next = {
       ...value,
-      [groupId]: exists
-        ? current.filter((v) => v !== optionValue)
-        : [...current, optionValue],
+      [groupId]: group?.singleSelect
+        ? exists ? [] : [optionValue]
+        : exists
+          ? current.filter((v) => v !== optionValue)
+          : [...current, optionValue],
     };
     if (next[groupId].length === 0) delete next[groupId];
     onChange(next);
@@ -318,16 +324,29 @@ export const FilterButton: React.FC<FilterButtonProps> = ({
                             "&:hover": { bgcolor: "surfaces.hover" },
                           }}
                         >
-                          <Checkbox
-                            size="small"
-                            checked={isChecked}
-                            tabIndex={-1}
-                            disableRipple
-                            sx={{
-                              p: 0.25,
-                              "& .MuiSvgIcon-root": { fontSize: 18 },
-                            }}
-                          />
+                          {group.singleSelect ? (
+                            <Radio
+                              size="small"
+                              checked={isChecked}
+                              tabIndex={-1}
+                              disableRipple
+                              sx={{
+                                p: 0.25,
+                                "& .MuiSvgIcon-root": { fontSize: 18 },
+                              }}
+                            />
+                          ) : (
+                            <Checkbox
+                              size="small"
+                              checked={isChecked}
+                              tabIndex={-1}
+                              disableRipple
+                              sx={{
+                                p: 0.25,
+                                "& .MuiSvgIcon-root": { fontSize: 18 },
+                              }}
+                            />
+                          )}
                           <Typography
                             sx={{
                               fontSize: 13,
@@ -357,7 +376,7 @@ export const FilterButton: React.FC<FilterButtonProps> = ({
             }}
           >
             <Typography sx={{ fontSize: 12, color: "text.secondary" }}>
-              {matchedCount} {matchedCount === 1 ? "match" : "matches"}
+               {matchedCount === 1 ? `${matchedCount} match` : thereAreMore ? `+${matchedCount} matches` : `${matchedCount} matches`}
             </Typography>
           </Box>
         )}

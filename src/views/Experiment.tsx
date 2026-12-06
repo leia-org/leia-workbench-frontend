@@ -97,17 +97,17 @@ export const Experiment: React.FC = () => {
   };
 
   if (loading) {
-    return <div className="text-center py-20">Loading experiment...</div>;
+    return <div className="text-center py-20">Loading activity...</div>;
   }
 
   return (
     <div className="min-h-screen">
       <div className="fixed inset-y-0 left-0 w-full bg-white shadow-lg z-50 overflow-auto">
         <div className="sticky top-0 flex justify-between items-center p-4 border-b bg-white">
-          <h2 className="text-lg font-semibold">Experiment preview</h2>
+          <h2 className="text-lg font-semibold">Activity preview</h2>
           <div>
             <button
-              onClick={() => navigate('/experiments')}
+              onClick={() => navigate('/activities')}
               className="px-4 py-2 bg-gray-400 text-white rounded-md hover:bg-gray-500 transition duration-200"
             >
               Go back
