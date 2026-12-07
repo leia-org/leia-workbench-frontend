@@ -3,6 +3,7 @@ import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import axios from "axios";
 import { createClipboardCapture, createCopyRing, clipboardCapture } from "../../src/lib/clipboardCapture";
+import { SESSION_EVENTS_CONSENT_NOTICE } from "../../src/lib/dataUsage";
 import { sessionEvents, type SessionEventInput, type SessionEventWire } from "../../src/lib/sessionEvents";
 import { Chat } from "../../src/views/Chat";
 import { Edit } from "../../src/views/Edit";
@@ -288,6 +289,22 @@ describe("clipboard capture on the page", () => {
         },
       },
     ]);
+  });
+
+  test("the formats of the clipboard are reduced to the closed list", () => {
+    const { tracked } = capture();
+
+    textarea("Chat").dispatchEvent(
+      clipboardEvent("paste", {
+        "text/plain": "x",
+        "text/x-moz-url": "https://example.com",
+        "Text/HTML": "<b>x</b>",
+        "chromium/x-web-custom-data": "",
+        "text/plain;charset=utf-8": "x",
+      }),
+    );
+
+    expect(tracked[0].payload?.clipboardTypes).toEqual(["text/plain", "other", "text/html"]);
   });
 
   test("a text copied on one surface and pasted on another is internal", () => {
@@ -636,6 +653,9 @@ describe("session events in the student views", () => {
       return true;
     });
     Object.defineProperty(navigator, "sendBeacon", { configurable: true, writable: true, value: beaconMock });
+    // Chat scrolls to the last LEIA message 150 ms after it renders; jsdom
+    // has no scrollIntoView.
+    Element.prototype.scrollIntoView = vi.fn();
     vi.spyOn(axios, "post").mockImplementation(async (url: string) => {
       calls.push(`post ${new URL(url).pathname}`);
       return { status: 200, data: { finishedAt: "2026-11-26T10:30:00Z" } };
@@ -646,6 +666,14 @@ describe("session events in the student views", () => {
   afterEach(async () => {
     await sessionEvents.flush();
     Reflect.deleteProperty(navigator, "sendBeacon");
+  });
+
+  // The data usage consent of a session, as the backend sends it.
+  const consent = (consentStatus: "pending" | "accepted" | "declined", message = "May we?") => ({
+    config: { dataUsageConsentRequired: true, dataUsageConsentMessage: message, conversationAutomatedRemoval: false },
+    consentStatus,
+    decidedAt: consentStatus === "pending" ? null : "2026-11-26T10:00:00Z",
+    automatedRemovalApplied: false,
   });
 
   const codeEditorWidget = {
@@ -709,8 +737,8 @@ describe("session events in the student views", () => {
     return (await screen.findByPlaceholderText(/Type a message/)) as HTMLTextAreaElement;
   }
 
-  test("Chat records a paste in the message box when the backend offers events", async () => {
-    mockSession("chat-on", { leia: { eventsEnabled: true } });
+  test("Chat records a paste in the message box when the backend offers events and the student consented", async () => {
+    mockSession("chat-on", { leia: { eventsEnabled: true }, session: { dataUsage: consent("accepted") } });
     const input = await openChat("chat-on");
 
     expect(localStorage.getItem("eventsEnabled")).toBe("true");
@@ -785,14 +813,7 @@ describe("session events in the student views", () => {
     mockSession("chat-declined", {
       leia: { eventsEnabled: true, testRunsEnabled: true },
       widgets: [codeEditorWidget],
-      session: {
-        dataUsage: {
-          config: { dataUsageConsentRequired: true, dataUsageConsentMessage: "", conversationAutomatedRemoval: false },
-          consentStatus: "declined",
-          decidedAt: "2026-11-26T10:00:00Z",
-          automatedRemovalApplied: false,
-        },
-      },
+      session: { dataUsage: consent("declined", "") },
     });
     const input = await openChat("chat-declined");
 
@@ -804,17 +825,43 @@ describe("session events in the student views", () => {
     expect(sentEvents()[0].type).toBe("test_run");
   });
 
-  test("nothing is recorded while the consent is unanswered", async () => {
+  test("an activity that asks for no consent is not observed, but test runs are kept", async () => {
+    mockSession("chat-no-consent", {
+      leia: { eventsEnabled: true, testRunsEnabled: true },
+      widgets: [codeEditorWidget],
+    });
+    const input = await openChat("chat-no-consent");
+    await waitFor(() => expect(sessionEvents.accepts("chat-no-consent", "test_run")).toBe(true));
+
+    expect(sessionEvents.accepts("chat-no-consent", "clipboard_paste")).toBe(false);
+    expect(sessionEvents.accepts("chat-no-consent", "page_leave")).toBe(false);
+    input.dispatchEvent(clipboardEvent("paste", { "text/plain": "private" }));
+    monaco.state.editors[0].paste("private too");
+    sessionEvents.track("chat-no-consent", { type: "page_leave", source: "page", payload: { reason: "blur" } });
+    await sessionEvents.flush();
+    expect(sentEvents()).toEqual([]);
+
+    fireEvent.click(await screen.findByRole("button", { name: "Run tests" }));
+    await waitFor(() => expect(sentEvents()).toHaveLength(1));
+    expect(sentEvents()[0].type).toBe("test_run");
+  });
+
+  test("nothing is recorded while the consent is unanswered, and the dialog says what events would be recorded", async () => {
     mockSession("chat-pending", {
       leia: { eventsEnabled: true },
-      session: {
-        dataUsage: {
-          config: { dataUsageConsentRequired: true, dataUsageConsentMessage: "May we?", conversationAutomatedRemoval: false },
-          consentStatus: "pending",
-          decidedAt: null,
-          automatedRemovalApplied: false,
-        },
-      },
+      session: { dataUsage: consent("pending") },
+    });
+    const accepted = {
+      id: "chat-pending",
+      isTest: false,
+      startedAt: "2026-11-26T10:00:00Z",
+      finishedAt: null,
+      isRunnerInitialized: true,
+      dataUsage: consent("accepted"),
+    };
+    vi.spyOn(axios, "post").mockImplementation(async (url: string) => {
+      calls.push(`post ${new URL(url).pathname}`);
+      return { status: 200, data: url.endsWith("/data-usage-consent") ? { session: accepted, messages: [] } : {} };
     });
     render(
       <MemoryRouter initialEntries={["/chat/chat-pending"]}>
@@ -825,13 +872,35 @@ describe("session events in the student views", () => {
     );
     await screen.findByText("May we?");
 
+    // The platform's own paragraph, apart from the instructor's message.
+    expect(screen.getByText(SESSION_EVENTS_CONSENT_NOTICE).tagName).toBe("P");
+    expect(screen.getByText("May we?")).not.toBe(screen.getByText(SESSION_EVENTS_CONSENT_NOTICE));
     expect(sessionEvents.accepts("chat-pending", "test_run")).toBe(false);
     expect(fetchMock).not.toHaveBeenCalled();
     expect(beaconMock).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole("button", { name: "Yes, I consent" }));
+    await waitFor(() => expect(sessionEvents.accepts("chat-pending", "clipboard_paste")).toBe(true));
+    expect(sessionEvents.accepts("chat-pending", "page_leave")).toBe(true);
+    expect(localStorage.getItem("session")).toContain('"consentStatus":"accepted"');
+  });
+
+  test("the consent dialog has no platform paragraph when the backend does not offer events", async () => {
+    mockSession("chat-pending-off", { session: { dataUsage: consent("pending") } });
+    render(
+      <MemoryRouter initialEntries={["/chat/chat-pending-off"]}>
+        <Routes>
+          <Route path="/chat/:sessionId" element={<Chat />} />
+        </Routes>
+      </MemoryRouter>,
+    );
+    await screen.findByText("May we?");
+
+    expect(screen.queryByText(SESSION_EVENTS_CONSENT_NOTICE)).toBeNull();
   });
 
   test("Chat sends what is queued before finishing the session, then stops", async () => {
-    mockSession("chat-finish", { leia: { eventsEnabled: true } });
+    mockSession("chat-finish", { leia: { eventsEnabled: true }, session: { dataUsage: consent("accepted") } });
     await openChat("chat-finish");
 
     sessionEvents.track("chat-finish", { type: "page_leave", source: "page", payload: { reason: "blur" } });
@@ -852,7 +921,10 @@ describe("session events in the student views", () => {
     localStorage.setItem("eventsEnabled", "true");
     localStorage.setItem("exercise", JSON.stringify({ solutionFormat: "text", initialSolution: "draft" }));
     localStorage.setItem("configuration", JSON.stringify({ mode: "standard", askSolution: true, evaluateSolution: false }));
-    localStorage.setItem("session", JSON.stringify({ id: "edit-on", startedAt: "2026-11-26T10:00:00Z" }));
+    localStorage.setItem(
+      "session",
+      JSON.stringify({ id: "edit-on", startedAt: "2026-11-26T10:00:00Z", dataUsage: consent("accepted") }),
+    );
     vi.spyOn(axios, "get").mockResolvedValue({ status: 200, data: {} });
     render(
       <MemoryRouter>
@@ -887,6 +959,55 @@ describe("session events in the student views", () => {
     ]);
     expect(sessionEvents.accepts("edit-on", "clipboard_paste")).toBe(false);
     expect(localStorage.getItem("eventsEnabled")).toBeNull();
+  });
+
+  test("Edit sends nothing while the consent Chat stored is unanswered", async () => {
+    localStorage.setItem("sessionId", "edit-pending");
+    localStorage.setItem("eventsEnabled", "true");
+    localStorage.setItem("exercise", JSON.stringify({ solutionFormat: "text" }));
+    localStorage.setItem(
+      "session",
+      JSON.stringify({ id: "edit-pending", startedAt: "2026-11-26T10:00:00Z", dataUsage: consent("pending") }),
+    );
+    vi.spyOn(axios, "get").mockResolvedValue({ status: 200, data: {} });
+    render(
+      <MemoryRouter>
+        <Edit />
+      </MemoryRouter>,
+    );
+    await screen.findByLabelText("Monaco input");
+
+    monaco.state.editors[0].paste("a whole solution");
+    sessionEvents.track("edit-pending", { type: "page_leave", source: "page", payload: { reason: "hidden" }, urgent: true });
+    await sessionEvents.flush();
+
+    expect(sessionEvents.accepts("edit-pending", "test_run")).toBe(false);
+    expect(sessionEvents.accepts("edit-pending", "clipboard_paste")).toBe(false);
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(beaconMock).not.toHaveBeenCalled();
+  });
+
+  test("Edit does not watch the clipboard of an activity that asks for no consent", async () => {
+    localStorage.setItem("sessionId", "edit-no-consent");
+    localStorage.setItem("eventsEnabled", "true");
+    localStorage.setItem("exercise", JSON.stringify({ solutionFormat: "text" }));
+    localStorage.setItem("session", JSON.stringify({ id: "edit-no-consent", startedAt: "2026-11-26T10:00:00Z" }));
+    vi.spyOn(axios, "get").mockResolvedValue({ status: 200, data: {} });
+    render(
+      <MemoryRouter>
+        <Edit />
+      </MemoryRouter>,
+    );
+    await screen.findByLabelText("Monaco input");
+    await waitFor(() => expect(sessionEvents.accepts("edit-no-consent", "test_run")).toBe(true));
+
+    monaco.state.editors[0].paste("a whole solution");
+    await sessionEvents.flush();
+
+    expect(sessionEvents.accepts("edit-no-consent", "clipboard_paste")).toBe(false);
+    expect(sessionEvents.accepts("edit-no-consent", "page_leave")).toBe(false);
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(beaconMock).not.toHaveBeenCalled();
   });
 
   test("Edit records nothing without the flag", async () => {

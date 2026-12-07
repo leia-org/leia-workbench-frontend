@@ -14,10 +14,12 @@ import {
   type SessionEventsResponse,
 } from '../../src/lib/sessionEvents';
 import {
+  CLIPBOARD_TYPES,
   COPY_RING_KEY,
   COPY_RING_SIZE,
   createCopyRing,
   normalizeClipboardText,
+  normalizeClipboardTypes,
 } from '../../src/lib/clipboardCapture';
 import {
   BLUR_GRACE_MS,
@@ -741,7 +743,11 @@ describe('page presence — leaving and coming back', () => {
     });
   });
 
-  test('a loss of focus shorter than a second is not reported', () => {
+  test('the grace period of a loss of focus is 30 seconds', () => {
+    expect(BLUR_GRACE_MS).toBe(30000);
+  });
+
+  test('a loss of focus shorter than the grace period is not reported', () => {
     const { events, presence } = machine();
 
     presence.update(blurred);
@@ -753,13 +759,14 @@ describe('page presence — leaving and coming back', () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
-  test('a longer loss of focus is reported from the moment it began', () => {
+  test('a loss of focus is reported after 30 seconds, from the moment it began', () => {
     const { events, presence } = machine();
 
     presence.update(blurred);
-    vi.advanceTimersByTime(BLUR_GRACE_MS - 1);
+    vi.advanceTimersByTime(29999);
     expect(events).toEqual([]);
     vi.advanceTimersByTime(1);
+    // The leave carries the time the focus was lost, not the end of the wait.
     expect(events).toEqual([
       { type: 'page_leave', at: START.getTime(), payload: { reason: 'blur' }, urgent: false },
     ]);
@@ -768,8 +775,8 @@ describe('page presence — leaving and coming back', () => {
     presence.update(present);
     expect(events[1]).toEqual({
       type: 'page_return',
-      at: START.getTime() + 7000,
-      payload: { awayMs: 7000, reason: 'blur', becameHidden: false },
+      at: START.getTime() + 36000,
+      payload: { awayMs: 36000, reason: 'blur', becameHidden: false },
       urgent: false,
     });
   });
@@ -793,14 +800,14 @@ describe('page presence — leaving and coming back', () => {
     const { events, presence } = machine();
 
     presence.update(blurred);
-    vi.advanceTimersByTime(2000);
+    vi.advanceTimersByTime(BLUR_GRACE_MS + 2000);
     presence.update(hidden);
     presence.update(blurred);
     vi.advanceTimersByTime(1000);
     presence.update(present);
 
     expect(events.map((event) => event.type)).toEqual(['page_leave', 'page_return']);
-    expect(events[1].payload).toEqual({ awayMs: 3000, reason: 'blur', becameHidden: true });
+    expect(events[1].payload).toEqual({ awayMs: BLUR_GRACE_MS + 3000, reason: 'blur', becameHidden: true });
   });
 
   test('repeated reports of the same state change nothing', () => {
@@ -869,5 +876,49 @@ describe('page presence — leaving and coming back', () => {
     page.hidden = true;
     doc.dispatchEvent(new Event('visibilitychange'));
     expect(events).toHaveLength(2);
+  });
+});
+
+describe('clipboard types — a closed list', () => {
+  test('keeps the known formats, in order and once, and the rest as other', () => {
+    expect(
+      normalizeClipboardTypes([
+        'text/plain',
+        'text/x-moz-url',
+        'TEXT/HTML',
+        'text/plain',
+        'application/x-vnd.google-docs-document-slice-clip+wrapped',
+        'files',
+        'my secret password',
+        'vscode-editor-data',
+        'image/png',
+      ]),
+    ).toEqual(['text/plain', 'other', 'text/html', 'Files', 'vscode-editor-data', 'image/png']);
+  });
+
+  test('every format of the list maps to itself', () => {
+    expect(normalizeClipboardTypes(CLIPBOARD_TYPES)).toEqual([...CLIPBOARD_TYPES]);
+    expect(CLIPBOARD_TYPES).toEqual([
+      'text/plain',
+      'text/html',
+      'text/rtf',
+      'text/uri-list',
+      'text/csv',
+      'Files',
+      'vscode-editor-data',
+      'image/png',
+      'image/jpeg',
+      'image/gif',
+      'image/svg+xml',
+      'application/json',
+      'other',
+    ]);
+  });
+
+  test('never sends more than 20, and nothing for no formats', () => {
+    expect(normalizeClipboardTypes([])).toEqual([]);
+    const many = Array.from({ length: 50 }, (_, index) => `x-${index}`);
+    expect(normalizeClipboardTypes(many)).toEqual(['other']);
+    expect(normalizeClipboardTypes([...CLIPBOARD_TYPES, ...many]).length).toBeLessThanOrEqual(20);
   });
 });

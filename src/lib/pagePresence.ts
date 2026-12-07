@@ -4,6 +4,10 @@
 // lost focus (another window or application on top, the address bar, the
 // developer tools). A leave and its return are two events, so an absence the
 // student never comes back from is still on record.
+//
+// A hidden page is reported at once. A loss of focus only once it has lasted
+// BLUR_GRACE_MS, and then from the moment the focus went: its `page_leave`
+// carries that time, and the `page_return` counts the whole absence.
 
 export type PageLeaveReason = "hidden" | "blur";
 
@@ -26,7 +30,7 @@ export interface PagePresenceDeps {
   now: () => number;
   setTimeout: (callback: () => void, ms: number) => unknown;
   clearTimeout: (handle: unknown) => void;
-  /** A loss of focus shorter than this is not reported. */
+  /** A loss of focus shorter than this is not reported (BLUR_GRACE_MS). */
   blurGraceMs: number;
 }
 
@@ -37,9 +41,11 @@ export interface PagePresenceMachine {
   dispose(): void;
 }
 
-// Focus flickers: a native dialog, a permission prompt, a click on the
-// browser chrome. Those are not the student going elsewhere.
-export const BLUR_GRACE_MS = 1000;
+// Focus comes and goes for many reasons that are not the student going
+// elsewhere: a native dialog, a permission prompt, a click on the browser
+// chrome, a glance at another window. Only an absence of 30 seconds or more
+// is worth a record; a shorter one leaves no trace at all.
+export const BLUR_GRACE_MS = 30000;
 
 type State =
   | { name: "present" }
@@ -93,7 +99,7 @@ export function createPagePresence(
       }
       case "blurring": {
         if (!away) {
-          // Back within the grace period: it never happened.
+          // Back within the grace period: nothing is recorded.
           deps.clearTimeout(state.timer);
           state = { name: "present" };
         } else if (snapshot.hidden) {

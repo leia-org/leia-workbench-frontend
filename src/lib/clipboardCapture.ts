@@ -235,6 +235,42 @@ const SHORTCUT_WINDOW_MS = 1000;
 // follows it.
 const DOM_PASTE_WINDOW_MS = 500;
 const MAX_CLIPBOARD_TYPES = 20;
+
+// Clipboard formats worth telling apart (text/html hints at a web page,
+// vscode-editor-data at a code editor). Anything else is sent as "other", so
+// the field can never carry text a page or an application put in a type
+// name. The backend applies the same list.
+export const CLIPBOARD_TYPES = [
+  "text/plain",
+  "text/html",
+  "text/rtf",
+  "text/uri-list",
+  "text/csv",
+  "Files",
+  "vscode-editor-data",
+  "image/png",
+  "image/jpeg",
+  "image/gif",
+  "image/svg+xml",
+  "application/json",
+  "other",
+] as const;
+export type ClipboardType = (typeof CLIPBOARD_TYPES)[number];
+const CLIPBOARD_TYPE_BY_KEY: ReadonlyMap<string, ClipboardType> = new Map(
+  CLIPBOARD_TYPES.map((type) => [type.toLowerCase(), type]),
+);
+
+/** The types a clipboard offered, reduced to CLIPBOARD_TYPES: in order,
+ *  without repeats, unknown ones as "other". */
+export function normalizeClipboardTypes(types: Iterable<unknown>): ClipboardType[] {
+  const result = new Set<ClipboardType>();
+  for (const type of types) {
+    result.add(CLIPBOARD_TYPE_BY_KEY.get(String(type).toLowerCase()) ?? "other");
+    if (result.size >= MAX_CLIPBOARD_TYPES) break;
+  }
+  return [...result];
+}
+
 // Monaco's own clipboard metadata (see its clipboardUtils).
 const MONACO_METADATA_TYPE = "vscode-editor-data";
 // What a student does before pasting into an editor: see hookMonaco.
@@ -262,11 +298,9 @@ function readData(data: TransferData, type: string): string {
   }
 }
 
-function typesOf(data: TransferData): string[] {
+function typesOf(data: TransferData): ClipboardType[] {
   try {
-    return Array.from(data?.types ?? [])
-      .map((type) => String(type).slice(0, 100))
-      .slice(0, MAX_CLIPBOARD_TYPES);
+    return normalizeClipboardTypes(Array.from(data?.types ?? []));
   } catch {
     return [];
   }
@@ -390,7 +424,7 @@ export function createClipboardCapture(overrides: Partial<ClipboardCaptureDeps> 
           length: copy.text.length,
           lines: countLines(copy.text),
           ...(copy.wholeLine ? { wholeLine: true } : {}),
-          ...(copy.clipboardTypes?.length ? { clipboardTypes: copy.clipboardTypes } : {}),
+          ...(copy.clipboardTypes?.length ? { clipboardTypes: normalizeClipboardTypes(copy.clipboardTypes) } : {}),
         },
       });
       if (id) getRing().remember({ clientEventId: id, sessionId, source: copy.source, text: copy.text });

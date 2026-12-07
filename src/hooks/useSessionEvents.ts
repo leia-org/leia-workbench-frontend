@@ -9,7 +9,8 @@ export interface UseSessionEventsOptions {
    *  and the session can still take events. */
   enabled: boolean;
   view: SessionEventView;
-  /** false when the student declined the data usage consent: test runs are
+  /** true only when the activity asks for the data usage consent and the
+   *  student accepted it (see dataUsageObservation). Otherwise test runs are
    *  still sent, but the clipboard and the page presence are not watched. */
   observe?: boolean;
 }
@@ -18,7 +19,7 @@ export interface UseSessionEventsOptions {
 // starts the tracker and, unless only functional events are allowed, the
 // clipboard capture and the page presence watcher.
 export function useSessionEvents(sessionId: string | null | undefined, options: UseSessionEventsOptions): void {
-  const { enabled, view, observe = true } = options;
+  const { enabled, view, observe = false } = options;
 
   useEffect(() => {
     if (!sessionId || !enabled) return;

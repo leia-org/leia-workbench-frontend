@@ -110,6 +110,8 @@ interface Session {
 }
 
 const REPLICATION_TOKENS_KEY = "replicationTokens";
+const EVENTS_CSV_FORBIDDEN_MESSAGE =
+  "Only the owner of the replication can download the events";
 
 // True when a LEIA of the replication carries the code editor widget, either
 // in its problem definition or in the legacy runner configuration.
@@ -333,7 +335,16 @@ export const Conversations: React.FC = () => {
     } catch (err) {
       console.error("Download error:", err);
       if (kind === "test-runs") alert("The test runs CSV could not be downloaded");
-      if (kind === "events") alert("The events CSV could not be downloaded");
+      if (kind === "events") {
+        // The backend keeps this export for the owner of the replication (and
+        // admins): a share link or a collaborator gets a 403.
+        const forbidden = axios.isAxiosError(err) && err.response?.status === 403;
+        alert(
+          forbidden
+            ? EVENTS_CSV_FORBIDDEN_MESSAGE
+            : "The events CSV could not be downloaded"
+        );
+      }
     }
   };
 
@@ -453,7 +464,9 @@ export const Conversations: React.FC = () => {
   }, [selected?.id]);
 
   // Event tracking is only switched on in preview, and so are its exports.
-  const showEventsExport = isPreviewHost();
+  // The events CSV is for the owner of the replication: a visitor who came
+  // through a share link (replication token, no account) is not offered it.
+  const showEventsExport = isPreviewHost() && Boolean(token);
   // Offered when the activity has a code editor, or when runs exist anyway
   // (e.g. the widget was removed from the activity afterwards).
   const showTestRunsExport =

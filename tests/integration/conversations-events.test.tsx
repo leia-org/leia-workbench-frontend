@@ -1,7 +1,7 @@
 import { configure, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { beforeEach, describe, expect, test, vi } from "vitest";
-import axios from "axios";
+import axios, { AxiosError, type AxiosResponse } from "axios";
 
 const { mockAuthState } = vi.hoisted(() => ({
   mockAuthState: {
@@ -124,9 +124,9 @@ function mockBackend({ conversations, events = {}, replication }: Backend) {
   });
 }
 
-function renderConversations() {
+function renderConversations(path = "/replications/rep-1/conversations") {
   return render(
-    <MemoryRouter initialEntries={["/replications/rep-1/conversations"]}>
+    <MemoryRouter initialEntries={[path]}>
       <Routes>
         <Route path="/replications/:id/conversations" element={<Conversations />} />
       </Routes>
@@ -333,6 +333,73 @@ describe("Conversations — session events", () => {
         headers: expect.objectContaining({ Authorization: "Bearer test-token" }),
       })
     );
+  });
+
+  test("tells a collaborator who is not the owner why the events CSV is refused", async () => {
+    mockAuthState.user = { id: "teacher-2", email: "teacher@example.com", role: "user" };
+    const getSpy = mockBackend({
+      conversations: [conversation("sa", "alice@example.com", "2026-11-26T10:00:00Z")],
+    });
+    const fallback = getSpy.getMockImplementation()!;
+    getSpy.mockImplementation(async (url: string, config?: unknown) => {
+      if (url.endsWith("/events/csv")) {
+        throw new AxiosError("Forbidden", "ERR_BAD_REQUEST", undefined, undefined, {
+          status: 403,
+          data: new Blob(["{}"]),
+        } as AxiosResponse);
+      }
+      return fallback(url, config);
+    });
+    const alertSpy = vi.spyOn(window, "alert").mockImplementation(() => undefined);
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const click = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => undefined);
+
+    renderConversations();
+    fireEvent.click(await screen.findByRole("button", { name: "Download events CSV" }));
+
+    await waitFor(() => {
+      expect(alertSpy).toHaveBeenCalledWith("Only the owner of the replication can download the events");
+    });
+    expect(click).not.toHaveBeenCalled();
+  });
+
+  test("any other failure of the events CSV keeps the generic message", async () => {
+    const getSpy = mockBackend({
+      conversations: [conversation("sa", "alice@example.com", "2026-11-26T10:00:00Z")],
+    });
+    const fallback = getSpy.getMockImplementation()!;
+    getSpy.mockImplementation(async (url: string, config?: unknown) => {
+      if (url.endsWith("/events/csv")) throw new Error("network");
+      return fallback(url, config);
+    });
+    const alertSpy = vi.spyOn(window, "alert").mockImplementation(() => undefined);
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+
+    renderConversations();
+    fireEvent.click(await screen.findByRole("button", { name: "Download events CSV" }));
+
+    await waitFor(() => {
+      expect(alertSpy).toHaveBeenCalledWith("The events CSV could not be downloaded");
+    });
+  });
+
+  test("a visitor who came through a share link is not offered the events CSV", async () => {
+    mockAuthState.token = null;
+    mockAuthState.user = null;
+    const getSpy = mockBackend({
+      conversations: [conversation("sa", "alice@example.com", "2026-11-26T10:00:00Z")],
+    });
+
+    renderConversations("/replications/rep-1/conversations?token=share-token");
+    await screen.findAllByText("alice@example.com");
+
+    // The rest of the page works with the share token.
+    expect(getSpy).toHaveBeenCalledWith(
+      `${BACKEND}/api/v1/replications/rep-1/conversations`,
+      expect.objectContaining({ params: expect.objectContaining({ token: "share-token" }) })
+    );
+    expect(screen.getByRole("button", { name: "Download CSV" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Download events CSV" })).toBeNull();
   });
 
   test("offers the tests CSV only when there is a code editor or some test run", async () => {

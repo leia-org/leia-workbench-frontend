@@ -40,6 +40,7 @@ import PreviousSubmittedSolutionWidget from "../widgets/PreviousSubmittedSolutio
 import { postTestRun } from "../lib/testRuns";
 import { sessionEvents, testRunEventInput } from "../lib/sessionEvents";
 import { useSessionEvents } from "../hooks/useSessionEvents";
+import { SESSION_EVENTS_CONSENT_NOTICE, dataUsageObservation } from "../lib/dataUsage";
 import type { TestRunReport } from "../widgets/codeEditor/testRunReport";
 
 // Bridge component: registered inside a WidgetsProvider, syncs the live
@@ -479,22 +480,18 @@ const ChatSession = () => {
     ? buildOriginalAvatarPath("personas", typingActor.personaId || "") ||
       buildOriginalAvatarPath("leias", typingActor.leiaId || "")
     : personaAvatarFallbackSrc;
-  const dataUsageConsentPending =
-    Boolean(session?.dataUsage?.config.dataUsageConsentRequired) &&
-    session?.dataUsage?.consentStatus !== "accepted" &&
-    session?.dataUsage?.consentStatus !== "declined" &&
-    session?.dataUsage?.consentStatus !== "not_required" &&
-    !session?.finishedAt &&
-    !session?.isTest;
+  const { pending: dataUsageConsentPending, observe: observeSession } =
+    dataUsageObservation(session);
 
   // Interaction events (test runs, clipboard, leaving the page) are only
   // recorded when the backend offers them, and never before the student has
-  // answered the consent or after the session has ended. A student who
-  // declined is not observed: only test runs are sent.
+  // answered the consent or after the session has ended. The clipboard and
+  // the page are only watched when the activity asks for consent and the
+  // student accepted; otherwise only test runs are sent.
   useSessionEvents(sessionId, {
     enabled: eventsEnabled && !dataUsageConsentPending && !session?.finishedAt,
     view: "chat",
-    observe: session?.dataUsage?.consentStatus !== "declined",
+    observe: observeSession,
   });
 
   const openingPending = session?.conversationDynamics?.leiaSpeaksFirst?.enabled === true &&
@@ -1395,6 +1392,11 @@ const ChatSession = () => {
               <p className="text-gray-600 whitespace-pre-wrap">
                 {session?.dataUsage?.config.dataUsageConsentMessage}
               </p>
+              {eventsEnabled && (
+                <p className="mt-3 text-sm text-gray-500">
+                  {SESSION_EVENTS_CONSENT_NOTICE}
+                </p>
+              )}
             </div>
             <div className="px-6 py-4 border-t flex flex-col sm:flex-row justify-end gap-2">
               <button
