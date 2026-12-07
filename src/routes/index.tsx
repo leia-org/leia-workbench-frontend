@@ -53,11 +53,11 @@ export const router = createBrowserRouter([
         element: <ApiKeysPage />,
       },
       {
-        path: '/experiments',
+        path: '/activities',
         element: <Experiments />,
       },
       {
-        path: '/experiments/:id',
+        path: '/activities/:id',
         element: <Experiment />,
       },
     ],

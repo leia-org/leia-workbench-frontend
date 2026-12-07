@@ -12,7 +12,7 @@ import {
   Divider,
 } from "@mui/material";
 import LayersOutlinedIcon from "@mui/icons-material/LayersOutlined";
-import ScienceOutlinedIcon from "@mui/icons-material/ScienceOutlined";
+import ExtensionOutlinedIcon from "@mui/icons-material/ExtensionOutlined";
 import LogoutOutlinedIcon from "@mui/icons-material/LogoutOutlined";
 import LinkOutlinedIcon from "@mui/icons-material/LinkOutlined";
 import VpnKeyOutlinedIcon from "@mui/icons-material/VpnKeyOutlined";
@@ -40,10 +40,10 @@ const WORKSPACE_ITEMS: NavItem[] = [
     matchPrefix: "/administration",
   },
   {
-    label: "Experiments",
-    path: "/experiments",
-    icon: <ScienceOutlinedIcon sx={{ fontSize: 18 }} />,
-    matchPrefix: "/experiments",
+    label: "Activities",
+    path: "/activities",
+    icon: <ExtensionOutlinedIcon sx={{ fontSize: 18 }} />,
+    matchPrefix: "/activities",
   },
   {
     label: "API Keys",

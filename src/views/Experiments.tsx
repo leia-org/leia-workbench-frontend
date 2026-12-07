@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useMemo, useRef, useCallback } from "react";
-import { useNavigate } from "react-router-dom";
+import { useNavigate, useSearchParams } from "react-router-dom";
 import axios from "axios";
 import {
   Box,
@@ -55,6 +55,15 @@ interface Experiment {
     id?: string;
   } | string | null;
 }
+
+type ExperimentSortField = "name" | "lastUpdated" | "created" | "#leias" | "status";
+
+const isExperimentSortField = (field: string): field is ExperimentSortField =>
+  field === "name" ||
+  field === "lastUpdated" ||
+  field === "created" ||
+  field === "#leias" ||
+  field === "status";
 
 const getExperimentUserLabel = (experiment: Experiment) => {
   const owner = experiment.user ;
@@ -298,7 +307,7 @@ const ExperimentDetail: React.FC<{
             color: replicationBlocker ? "error.main" : "text.secondary",
           }}
         >
-          {replicationBlocker ?? "opens the experiment preview to confirm and create"}
+          {replicationBlocker ?? "opens the activity preview to confirm and create"}
         </Typography>
       </Stack>
     </Box>
@@ -307,6 +316,7 @@ const ExperimentDetail: React.FC<{
 
 export const Experiments: React.FC = () => {
   const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
   const { token, user } = useAuth();
   const isAdmin = user?.role === "admin";
   const [experiments, setExperiments] = useState<Experiment[]>([]);
@@ -314,44 +324,52 @@ export const Experiments: React.FC = () => {
   const [loadingMore, setLoadingMore] = useState<boolean>(false);
   const [nextCursor, setNextCursor] = useState<string | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [search, setSearch] = useState("");
+  const [search, setSearch] = useState(() => searchParams.get("search") ?? "");
   const debouncedSearch = useDebounce(search, 400);
-  const [filters, setFilters] = useState<FilterState>({});
+  const [filters, setFilters] = useState<FilterState>(() => {
+    const restored: FilterState = {};
+    for (const [key, allowed] of [
+      ["ownership", ["mine"]],
+      ["published", ["published", "unpublished"]],
+      ["modes", ["standard", "transcription"]],
+    ] as const) {
+      const selected = (searchParams.get(key) ?? "")
+        .split(",")
+        .filter((value) => (allowed as readonly string[]).includes(value));
+      if (selected.length > 0) restored[key] = selected;
+    }
+    return restored;
+  });
   const ownedOnly = filters.ownership?.includes("mine") ?? false;
   const activityRequestRef = useRef<AbortController | null>(null);
-  const [sort, setSort] = useState<SortState>({ by: "updated", dir: "desc" });
+  const [sort, setSort] = useState<SortState>(() => {
+    const [by, dir] = (searchParams.get("sort") ?? "").split(",");
+    return isExperimentSortField(by) && (dir === "asc" || dir === "desc")
+      ? { by, dir }
+      : { by: "lastUpdated", dir: "desc" };
+  });
   const tokenRef = useRef(token);
   tokenRef.current = token;
   const nextCursorRef = useRef(nextCursor);
   nextCursorRef.current = nextCursor;
+  const lastActivityIdRef = useRef<string | undefined>(undefined);
+  const lastValueRef = useRef<string | number | boolean | undefined>(undefined);
   const isFetchingRef = useRef(false);
   const listContainerRef = useRef<HTMLDivElement | null>(null);
 
   const sortOptions: SortOption[] = useMemo(
     () => [
       { id: "name", label: "Name" },
-      { id: "updated", label: "Last updated" },
+      { id: "lastUpdated", label: "Last updated" },
       { id: "created", label: "Created" },
-      { id: "leias", label: "# LEIAs" },
+      { id: "#leias", label: "# LEIAs" },
       { id: "status", label: "Status" },
     ],
     []
   );
 
-  // Build mode options from the actual experiments so the dropdown
-  // only ever lists modes that exist in the data.
   const filterGroups: FilterGroup[] = useMemo(() => {
-    const modeSet = new Set<string>();
-    for (const exp of experiments) {
-      for (const leia of exp.leias) {
-        if (leia.configuration?.mode) modeSet.add(leia.configuration.mode);
-      }
-    }
-    const modeOptions = [...modeSet].sort().map((m) => ({
-      value: m,
-      label: m,
-    }));
-    const groups: FilterGroup[] = [
+    return [
       {
         id: "ownership",
         label: "Ownership",
@@ -360,18 +378,60 @@ export const Experiments: React.FC = () => {
       {
         id: "published",
         label: "Status",
+        singleSelect: true,
         options: [
           { value: "published", label: "Published" },
           { value: "unpublished", label: "Unpublished" },
         ],
       },
+      {
+        id: "modes",
+        label: "Modes",
+        options: [
+          { value: "standard", label: "Standard" },
+          { value: "transcription", label: "Transcription" },
+        ],
+      },
     ];
-    if (modeOptions.length > 0) {
-      groups.push({ id: "modes", label: "Modes", options: modeOptions });
-    }
-    return groups;
-  }, [experiments]);
+  }, []);
 
+  useEffect(() => {
+    setSearchParams((current) => {
+      const next = new URLSearchParams(current);
+      for (const key of ["search", "sort", "ownership", "published", "modes"]) {
+        next.delete(key);
+      }
+      if (search) next.set("search", search);
+      next.set("sort", `${sort.by},${sort.dir}`);
+      for (const key of ["ownership", "published", "modes"]) {
+        const selected = filters[key];
+        if (selected?.length) next.set(key, selected.join(","));
+      }
+      return next;
+    }, { replace: true });
+  }, [filters, search, setSearchParams, sort]);
+
+  const publishedFilter = filters.published ?? [];
+  const published =
+    publishedFilter.length === 1
+      ? publishedFilter[0] === "published"
+      : undefined;
+  const standard = filters.modes?.includes("standard") ? true : undefined;
+  const transcription = filters.modes?.includes("transcription") ? true : undefined;
+  const sortField = isExperimentSortField(sort.by) ? sort.by : undefined;
+  const buildParams = useCallback(
+  (lastActivityId: string | null, lastValue?: string | number | boolean) => ({
+    orderBy: sortField ? `${sortField},${sort.dir}` : undefined,
+    lastActivityId: lastActivityId ?? undefined,
+    lastValue,
+    text: debouncedSearch.trim() || undefined,
+    ownedOnly,
+    published,      // true | false | undefined
+    standard,       // true | undefined
+    transcription,  // true | undefined
+  }),
+  [debouncedSearch, ownedOnly, published, standard, transcription, sortField, sort.dir]
+);
   useEffect(() => {
     const controller = new AbortController();
     activityRequestRef.current = controller;
@@ -379,13 +439,19 @@ export const Experiments: React.FC = () => {
     setSelectedId(null);
     isFetchingRef.current = true;
     nextCursorRef.current = null;
+    lastActivityIdRef.current = undefined;
+    lastValueRef.current = undefined;
     setNextCursor(null);
     setExperiments([]);
     setLoading(true);
 
     const fetchExperiments = async () => {
       try {
-        const response = await axios.get<{ experiments: Experiment[], nextCursor: string | null }>(
+        const response = await axios.get<{
+          experiments: Experiment[];
+          nextCursor: string | null;
+          nextValue: string | number | boolean | null;
+        }>(
           `${import.meta.env.VITE_APP_BACKEND}/api/v1/manager/experiments`,
           {
             headers: {
@@ -393,8 +459,7 @@ export const Experiments: React.FC = () => {
             },
             signal: controller.signal,
             params: {
-              text: debouncedSearch.trim() || undefined,
-              ownedOnly,
+              ...buildParams(null),
             },
           }
         );
@@ -402,6 +467,8 @@ export const Experiments: React.FC = () => {
         setExperiments(response.data.experiments);
         setNextCursor(response.data.nextCursor);
         nextCursorRef.current = response.data.nextCursor;
+        lastActivityIdRef.current = response.data.nextCursor ?? undefined;
+        lastValueRef.current = response.data.nextValue ?? undefined;
         if (response.data.experiments.length > 0) {
           setSelectedId(response.data.experiments[0].id);
         }
@@ -422,31 +489,33 @@ export const Experiments: React.FC = () => {
 
     fetchExperiments();
     return () => controller.abort();
-  }, [navigate, debouncedSearch, tokenRef, ownedOnly, user?.id]);
+  }, [navigate, debouncedSearch, tokenRef, ownedOnly, buildParams]);
 
   const loadMoreExperiments = useCallback(async () => {
     const controller = activityRequestRef.current;
     if (!controller || controller.signal.aborted) return;
     setLoadingMore(true);
     try {
-      const response = await axios.get<{ experiments: Experiment[], nextCursor: string | null }>(
+      const response = await axios.get<{
+        experiments: Experiment[];
+        nextCursor: string | null;
+        nextValue: string | number | boolean | null;
+      }>(
         `${import.meta.env.VITE_APP_BACKEND}/api/v1/manager/experiments`,
         {
           headers: {
             Authorization: `Bearer ${tokenRef.current}`,
           },
           signal: controller.signal,
-          params: {
-            lastActivityId: nextCursorRef.current || undefined,
-            text: debouncedSearch.trim() || undefined,
-            ownedOnly,
-          },
+          params: buildParams(lastActivityIdRef.current ?? null, lastValueRef.current),
         }
       );
       if (controller.signal.aborted) return;
       setExperiments((prev) => [...prev, ...response.data.experiments]);
       setNextCursor(response.data.nextCursor);
       nextCursorRef.current = response.data.nextCursor;
+      lastActivityIdRef.current = response.data.nextCursor ?? undefined;
+      lastValueRef.current = response.data.nextValue ?? undefined;
     } catch (error: unknown) {
       if (controller.signal.aborted) return;
       if (axios.isAxiosError(error) && error.response?.status === 401) {
@@ -460,7 +529,7 @@ export const Experiments: React.FC = () => {
         isFetchingRef.current = false;
       }
     }
-    }, [navigate, debouncedSearch, ownedOnly]);
+    }, [buildParams, navigate]);
 
       const handleListScroll = useCallback((e: React.UIEvent<HTMLDivElement>) => {
       if (!nextCursorRef.current || isFetchingRef.current) return;
@@ -502,67 +571,16 @@ export const Experiments: React.FC = () => {
     return () => resizeObserver.disconnect();
   }, [ensureListCanScroll, experiments.length, loading]);
 
-  const filtered = useMemo(() => {
-    const q = search.trim().toLowerCase();
-    const publishedFilter = filters.published ?? [];
-    const modesFilter = filters.modes ?? [];
-    const matched = experiments.filter((e) => {
-      const experimentUser = isAdmin
-        ? getExperimentUserLabel(e).toLowerCase()
-        : "";
-      if (
-        q &&
-        !e.name.toLowerCase().includes(q) &&
-        !experimentUser.includes(q)
-      ) {
-        return false;
-      }
-      if (publishedFilter.length > 0) {
-        const wantsPub = publishedFilter.includes("published");
-        const wantsUnpub = publishedFilter.includes("unpublished");
-        if (!((e.isPublished && wantsPub) || (!e.isPublished && wantsUnpub))) {
-          return false;
-        }
-      }
-      if (modesFilter.length > 0) {
-        const expModes = new Set(e.leias.map((l) => l.configuration?.mode));
-        const intersects = modesFilter.some((m) => expModes.has(m));
-        if (!intersects) return false;
-      }
-      return true;
-    });
-    const dir = sort.dir === "asc" ? 1 : -1;
-    return [...matched].sort((a, b) => {
-      switch (sort.by) {
-        case "name":
-          return a.name.localeCompare(b.name) * dir;
-        case "created":
-          return (
-            (new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime()) * dir
-          );
-        case "leias":
-          return (a.leias.length - b.leias.length) * dir;
-        case "status":
-          return ((a.isPublished ? 1 : 0) - (b.isPublished ? 1 : 0)) * dir;
-        case "updated":
-        default:
-          return (
-            (new Date(a.updatedAt).getTime() - new Date(b.updatedAt).getTime()) * dir
-          );
-      }
-    });
-  }, [experiments, search, filters, sort, isAdmin]);
-
   const selected = useMemo(
-    () => filtered.find((e) => e.id === selectedId) ?? null,
-    [filtered, selectedId]
+    () => experiments.find((e) => e.id === selectedId) ?? null,
+    [experiments, selectedId]
   );
 
   return (
     <AdminLayout title="Activities" flush>
       <MasterDetailLayout
         storageKey="adminMD:experiments.width"
-        searchPlaceholder="Search experiments..."
+        searchPlaceholder="Search activities..."
         searchValue={search}
         onSearchChange={setSearch}
         onListScroll={handleListScroll}
@@ -578,14 +596,13 @@ export const Experiments: React.FC = () => {
             sortOptions={sortOptions}
             sortValue={sort}
             onSortChange={setSort}
-            matchedCount={filtered.length}
           />
         }
-        isListEmpty={!loading && filtered.length === 0}
+        isListEmpty={!loading && experiments.length === 0}
         emptyListMessage={
-          experiments.length === 0
-            ? "No experiments yet."
-            : "No experiments match your search."
+          search.trim() || Object.keys(filters).length > 0
+            ? "No experiments match your search."
+            : "No experiments yet."
         }
         list={
           loading
@@ -594,7 +611,7 @@ export const Experiments: React.FC = () => {
               ))
             : (
                 <>
-                  {filtered.map((exp) => (
+                {experiments.map((exp) => (
                     <ExperimentRow
                       key={exp.id}
                       item={exp}
@@ -613,13 +630,13 @@ export const Experiments: React.FC = () => {
           ) : selected ? (
             <ExperimentDetail
               item={selected}
-              onOpen={() => navigate(`/experiments/${selected.id}`)}
+              onOpen={() => navigate(`/activities/${selected.id}`)}
               showUser={isAdmin}
             />
           ) : (
             <MasterDetailEmptyState
               icon={<ScienceOutlinedIcon sx={{ fontSize: 32 }} />}
-              message="Pick an experiment on the left to create a new replication from it"
+              message="Pick an activity on the left to create a new replication from it"
             />
           )
         }

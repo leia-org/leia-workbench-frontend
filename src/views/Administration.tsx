@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useMemo, useRef, useCallback } from "react";
-import { useNavigate } from "react-router-dom";
+import { useNavigate, useSearchParams } from "react-router-dom";
 import axios from "axios";
 import { useAuth } from "../context/useAuth";
 import {
@@ -52,16 +52,21 @@ interface Replication {
 type ReplicationsResponse = Replication[] | {
   replications: Replication[];
   nextCursor?: string | null;
+  nextValue?: string | number | boolean | null;
 };
 
 const parseReplicationsResponse = (data: ReplicationsResponse) => {
   if (Array.isArray(data)) {
-    return { replications: data, nextCursor: null };
+    return { replications: data, nextCursor: null, nextValue: null };
   }
   if (!data || !Array.isArray(data.replications)) {
     throw new Error("Invalid replications response: expected a replication list");
   }
-  return { replications: data.replications, nextCursor: data.nextCursor ?? null };
+  return {
+    replications: data.replications,
+    nextCursor: data.nextCursor ?? null,
+    nextValue: data.nextValue ?? null,
+  };
 };
 
 const getReplicationUserLabel = (replication: Replication) => {
@@ -356,21 +361,38 @@ const ReplicationDetail: React.FC<{
 
 export const Administration: React.FC = () => {
   const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
   const [replications, setReplications] = useState<Replication[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
   const { token, isLoading, user } = useAuth();
   const isAdmin = user?.role === "admin";
   const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [search, setSearch] = useState("");
+  const [search, setSearch] = useState(() => searchParams.get("search") ?? "");
   const debouncedSearch = useDebounce(search, 400);
-  const [filters, setFilters] = useState<FilterState>({});
+  const [filters, setFilters] = useState<FilterState>(() => {
+    const restored: FilterState = {};
+    for (const [key, allowed] of [
+      ["status", ["active", "inactive"]],
+      ["repeatable", ["yes", "no"]],
+      ["duration", ["timed", "untimed"]],
+    ] as const) {
+      const selected = (searchParams.get(key) ?? "")
+        .split(",")
+        .filter((value) => (allowed as readonly string[]).includes(value));
+      if (selected.length > 0) restored[key] = selected;
+    }
+    return restored;
+  });
   const [copiedCodeId, setCopiedCodeId] = useState<string | null>(null);
   const [nextCursor, setNextCursor] = useState<string | null>(null);
   const [loadingMore, setLoadingMore] = useState<boolean>(false);
   const tokenRef = useRef(token);
   tokenRef.current = token;
+  const activityRequestRef = useRef<AbortController | null>(null);
   const nextCursorRef = useRef(nextCursor);
   nextCursorRef.current = nextCursor;
+  const lastReplicationIdRef = useRef<string | undefined>(undefined);
+  const lastValueRef = useRef<string | number | boolean | undefined>(undefined);
   const isFetchingRef = useRef(false);
   const listContainerRef = useRef<HTMLDivElement | null>(null);
 
@@ -379,7 +401,13 @@ export const Administration: React.FC = () => {
     setCopiedCodeId(rep.id);
     setTimeout(() => setCopiedCodeId(null), 2000);
   };
-  const [sort, setSort] = useState<SortState>({ by: "updated", dir: "desc" });
+  const [sort, setSort] = useState<SortState>(() => {
+    const [by, dir] = (searchParams.get("sort") ?? "").split(",");
+    const validSortBy = ["name", "updated", "created", "code", "status"].includes(by);
+    return validSortBy && (dir === "asc" || dir === "desc")
+      ? { by, dir }
+      : { by: "updated", dir: "desc" };
+  });
 
   const sortOptions: SortOption[] = useMemo(
     () => [
@@ -397,6 +425,7 @@ export const Administration: React.FC = () => {
       {
         id: "status",
         label: "Status",
+        singleSelect: true,
         options: [
           { value: "active", label: "Active" },
           { value: "inactive", label: "Inactive" },
@@ -423,24 +452,73 @@ export const Administration: React.FC = () => {
   );
 
   useEffect(() => {
+    setSearchParams((current) => {
+      const next = new URLSearchParams(current);
+      for (const key of ["search", "sort", "status", "repeatable", "duration"]) {
+        next.delete(key);
+      }
+      if (search) next.set("search", search);
+      next.set("sort", `${sort.by},${sort.dir}`);
+      for (const key of ["status", "repeatable", "duration"]) {
+        const selected = filters[key];
+        if (selected?.length) next.set(key, selected.join(","));
+      }
+      return next;
+    }, { replace: true });
+  }, [filters, search, setSearchParams, sort]);
+
+  const activeFilter = filters.status ?? [];
+  const repeatableFilter = filters.repeatable ?? [];
+  const durationFilter = filters.duration ?? [];
+  const active = activeFilter.length === 1 ? activeFilter[0] === "active" : undefined;
+  const repeatable = repeatableFilter.length === 1 ? repeatableFilter[0] === "yes" : undefined;
+  const timed = durationFilter.length === 1 ? durationFilter[0] === "timed" : undefined;
+  const buildParams = useCallback(
+    (lastReplicationId: string | null, lastValue?: string | number | boolean) => ({
+      lastReplicationId: lastReplicationId ?? undefined,
+      lastValue,
+      orderBy: `${sort.by},${sort.dir}`,
+      text: debouncedSearch.trim() || undefined,
+      active,
+      repeatable,
+      timed,
+    }),
+    [active, debouncedSearch, repeatable, sort.by, sort.dir, timed],
+  );
+
+  useEffect(() => {
+    const controller = new AbortController();
+    activityRequestRef.current = controller;
+    setLoading(true);
+    setLoadingMore(false);
+    setSelectedId(null);
+    isFetchingRef.current = true;
+    nextCursorRef.current = null;
+    lastReplicationIdRef.current = undefined;
+    lastValueRef.current = undefined;
+    setNextCursor(null);
+    setReplications([]);
+
     const fetchReplications = async () => {
       try {
         if (isLoading) return;
         const response = await axios.get<ReplicationsResponse>(
           `${import.meta.env.VITE_APP_BACKEND}/api/v1/replications`,
           {
-            params: {
-              text: debouncedSearch.trim() || undefined,
-            },
+            params: buildParams(null),
             headers: {
               Authorization: `Bearer ${tokenRef.current}`,
             },
+            signal: controller.signal,
           }
         );
+        if (controller.signal.aborted) return;
         const page = parseReplicationsResponse(response.data);
         setReplications(page.replications);
         setNextCursor(page.nextCursor);
         nextCursorRef.current = page.nextCursor;
+        lastReplicationIdRef.current = page.nextCursor ?? undefined;
+        lastValueRef.current = page.nextValue ?? undefined;
         // Seed the name cache so deep-linked breadcrumbs render the
         // replication name instantly the next time the user opens one.
         for (const r of page.replications) {
@@ -450,20 +528,27 @@ export const Administration: React.FC = () => {
           setSelectedId(page.replications[0].id);
         }
       } catch (error: unknown) {
+        if (controller.signal.aborted) return;
         if (axios.isAxiosError(error) && error.response?.status === 401) {
           setTimeout(() => navigate("/login"), 2000);
         } else {
           console.error("Failed to load replications:", error);
         }
       } finally {
-        setLoading(false);
+        if (!controller.signal.aborted) {
+          setLoading(false);
+          isFetchingRef.current = false;
+        }
       }
     };
 
-    fetchReplications();
-  }, [navigate, tokenRef, isLoading, debouncedSearch]);
+    void fetchReplications();
+    return () => controller.abort();
+  }, [buildParams, isLoading, navigate]);
 
-    const loadMoreReplications = useCallback(async () => {
+  const loadMoreReplications = useCallback(async () => {
+    const controller = activityRequestRef.current;
+    if (!controller || controller.signal.aborted || !nextCursorRef.current) return;
     setLoadingMore(true);
     try {
       const response = await axios.get<ReplicationsResponse>(
@@ -472,27 +557,31 @@ export const Administration: React.FC = () => {
           headers: {
             Authorization: `Bearer ${tokenRef.current}`,
           },
-          params: {
-            lastReplicationId: nextCursorRef.current || undefined,
-            text: debouncedSearch.trim() || undefined,
-          },
+          params: buildParams(lastReplicationIdRef.current ?? null, lastValueRef.current),
+          signal: controller.signal,
         }
       );
+      if (controller.signal.aborted) return;
       const page = parseReplicationsResponse(response.data);
       setReplications((prev) => [...prev, ...page.replications]);
       setNextCursor(page.nextCursor);
       nextCursorRef.current = page.nextCursor;
+      lastReplicationIdRef.current = page.nextCursor ?? undefined;
+      lastValueRef.current = page.nextValue ?? undefined;
     } catch (error: unknown) {
+      if (controller.signal.aborted) return;
       if (axios.isAxiosError(error) && error.response?.status === 401) {
         setTimeout(() => navigate("/login"), 2000);
       } else {
         console.error("Failed to load more replications:", error);
       }
     } finally {
-      setLoadingMore(false);
-      isFetchingRef.current = false;
+      if (!controller.signal.aborted) {
+        setLoadingMore(false);
+        isFetchingRef.current = false;
+      }
     }
-    }, [navigate, debouncedSearch]);
+  }, [buildParams, navigate]);
 
   const ensureListCanScroll = useCallback(() => {
     const container = listContainerRef.current;
@@ -533,72 +622,7 @@ export const Administration: React.FC = () => {
       }
     }, [loadMoreReplications]);
 
-  const filtered = useMemo(() => {
-    const q = search.trim().toLowerCase();
-    const statusFilter = filters.status ?? [];
-    const repeatFilter = filters.repeatable ?? [];
-    const durationFilter = filters.duration ?? [];
-    const matched = replications.filter((r) => {
-      const replicationUser = isAdmin
-        ? getReplicationUserLabel(r).toLowerCase()
-        : "";
-      if (
-        q &&
-        !(
-          r.name.toLowerCase().includes(q) ||
-          r.code.toLowerCase().includes(q) ||
-          replicationUser.includes(q)
-        )
-      ) {
-        return false;
-      }
-      if (statusFilter.length > 0) {
-        const wantsActive = statusFilter.includes("active");
-        const wantsInactive = statusFilter.includes("inactive");
-        if (!((r.isActive && wantsActive) || (!r.isActive && wantsInactive))) {
-          return false;
-        }
-      }
-      if (repeatFilter.length > 0) {
-        const wantsYes = repeatFilter.includes("yes");
-        const wantsNo = repeatFilter.includes("no");
-        if (!((r.isRepeatable && wantsYes) || (!r.isRepeatable && wantsNo))) {
-          return false;
-        }
-      }
-      if (durationFilter.length > 0) {
-        const hasDuration = Boolean(r.duration);
-        const wantsTimed = durationFilter.includes("timed");
-        const wantsUntimed = durationFilter.includes("untimed");
-        if (!((hasDuration && wantsTimed) || (!hasDuration && wantsUntimed))) {
-          return false;
-        }
-      }
-      return true;
-    });
-    const dir = sort.dir === "asc" ? 1 : -1;
-    const sorted = [...matched].sort((a, b) => {
-      switch (sort.by) {
-        case "name":
-          return a.name.localeCompare(b.name) * dir;
-        case "code":
-          return a.code.localeCompare(b.code) * dir;
-        case "created":
-          return (
-            (new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime()) * dir
-          );
-        case "status":
-          // Active first when desc, inactive first when asc.
-          return ((a.isActive ? 1 : 0) - (b.isActive ? 1 : 0)) * dir;
-        case "updated":
-        default:
-          return (
-            (new Date(a.updatedAt).getTime() - new Date(b.updatedAt).getTime()) * dir
-          );
-      }
-    });
-    return sorted;
-  }, [replications, search, filters, sort, isAdmin]);
+  const filtered = replications;
 
   const selected = useMemo(
     () => filtered.find((r) => r.id === selectedId) ?? null,
@@ -612,7 +636,7 @@ export const Administration: React.FC = () => {
   const headerActions = (
     <Button
       component="a"
-      href="/experiments"
+      href="/activities"
       onClick={(e: React.MouseEvent<HTMLAnchorElement>) => {
         if (
           e.button !== 0 ||
@@ -624,7 +648,7 @@ export const Administration: React.FC = () => {
           return;
         }
         e.preventDefault();
-        navigate("/experiments");
+        navigate("/activities");
       }}
       variant="contained"
       size="small"
@@ -659,6 +683,7 @@ export const Administration: React.FC = () => {
             sortValue={sort}
             onSortChange={setSort}
             matchedCount={filtered.length}
+            thereAreMore={!!nextCursorRef.current}
           />
         }
         isListEmpty={!loading && filtered.length === 0}
