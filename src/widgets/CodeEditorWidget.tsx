@@ -85,7 +85,7 @@ const starterFor = (problem: ProblemDef, lang: EditorLanguage): string =>
 // The language is fixed by the instructor (problem.language) — the student
 // cannot switch it. "text" mode is a plain editor with no tests/execution.
 // The tests can be started by the student ("Run tests" button) or by LEIA
-// (codeEditor_runTests); both go through runTests and are reported to the host.
+// (codeEditor_runTests). Both go through runTests and can be reported to the host.
 export function CodeEditorWidget({ params, onTestRun }: CodeEditorWidgetProps = {}) {
     const problem = useMemo(() => mergeProblem(params), [params]);
     const language: EditorLanguage = problem.language ?? "javascript";
@@ -280,30 +280,28 @@ export function CodeEditorWidget({ params, onTestRun }: CodeEditorWidgetProps = 
                             </span>
                         )}
                         {!running && !lastRun && (
-                            <span style={{ color: "#94a3b8" }}>{onTestRun ? "not run yet" : "not run yet — ask LEIA to check your code"}</span>
+                            <span style={{ color: "#94a3b8" }}>not run yet</span>
                         )}
-                        {onTestRun && (
-                            <button
-                                type="button"
-                                onClick={() => { runTests("student").catch(() => undefined); }}
-                                disabled={running}
-                                style={{
-                                    marginLeft: "auto",
-                                    padding: "3px 12px",
-                                    fontSize: 12,
-                                    fontWeight: 600,
-                                    lineHeight: 1.5,
-                                    borderRadius: 6,
-                                    border: "1px solid rgba(255,255,255,0.25)",
-                                    background: running ? "rgba(255,255,255,0.08)" : "#2563eb",
-                                    color: "#fff",
-                                    cursor: running ? "default" : "pointer",
-                                    opacity: running ? 0.6 : 1,
-                                }}
-                            >
-                                {running ? "Running…" : "Run tests"}
-                            </button>
-                        )}
+                        <button
+                            type="button"
+                            onClick={() => { runTests("student").catch(() => undefined); }}
+                            disabled={running}
+                            style={{
+                                marginLeft: "auto",
+                                padding: "3px 12px",
+                                fontSize: 12,
+                                fontWeight: 600,
+                                lineHeight: 1.5,
+                                borderRadius: 6,
+                                border: "1px solid rgba(255,255,255,0.25)",
+                                background: running ? "rgba(255,255,255,0.08)" : "#2563eb",
+                                color: "#fff",
+                                cursor: running ? "default" : "pointer",
+                                opacity: running ? 0.6 : 1,
+                            }}
+                        >
+                            {running ? "Running…" : "Run tests"}
+                        </button>
                     </div>
                     {lastRun?.error && (
                         <pre style={{ marginTop: 6, fontSize: 12, color: "#fca5a5", whiteSpace: "pre-wrap" }}>{lastRun.error}</pre>
