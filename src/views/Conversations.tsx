@@ -40,7 +40,6 @@ import {
   type EventCounts,
   type SessionEventRecord,
 } from "../lib/events";
-import { isPreviewHost } from "../lib/features";
 import {
   EventCountsBadge,
   EventMarker,
@@ -463,14 +462,17 @@ export const Conversations: React.FC = () => {
     setScoreValue("");
   }, [selected?.id]);
 
-  // Event tracking is only switched on in preview, and so are its exports.
+  // Where the backend records interaction events (INTERACTION_EVENTS_ENABLED),
+  // every session it lists carries `eventCounts`; elsewhere none does, and the
+  // exports would answer 404.
+  const eventsOffered = conversations.some((c) => c.eventCounts != null);
   // The events CSV is for the owner of the replication: a visitor who came
   // through a share link (replication token, no account) is not offered it.
-  const showEventsExport = isPreviewHost() && Boolean(token);
+  const showEventsExport = eventsOffered && Boolean(token);
   // Offered when the activity has a code editor, or when runs exist anyway
   // (e.g. the widget was removed from the activity afterwards).
   const showTestRunsExport =
-    isPreviewHost() &&
+    eventsOffered &&
     (hasCodeEditor || conversations.some((c) => (c.eventCounts?.test_run ?? 0) > 0));
 
   const headerActions = (

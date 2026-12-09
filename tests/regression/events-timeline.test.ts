@@ -19,7 +19,6 @@ import {
   type SessionEventRecord,
   type TestRunEvent,
 } from '../../src/lib/events';
-import { isPreviewHost } from '../../src/lib/features';
 
 const base = (id: string, at: string, seq = 0) => ({
   id,
@@ -458,25 +457,5 @@ describe('labels', () => {
     expect(formatDuration(125000)).toBe('2 min 5 s');
     expect(formatDuration(3780000)).toBe('1 h 3 min');
     expect(formatDuration(7200000)).toBe('2 h');
-  });
-});
-
-describe('isPreviewHost — where features in preview are offered', () => {
-  test('accepts the pre deployments and a local server', () => {
-    expect(isPreviewHost('pre.workbench.leia.ovh')).toBe(true);
-    expect(isPreviewHost('pre-112.workbench.leia.ovh')).toBe(true);
-    expect(isPreviewHost('localhost')).toBe(true);
-    expect(isPreviewHost('127.0.0.1')).toBe(true);
-  });
-
-  test('rejects production and lookalikes', () => {
-    expect(isPreviewHost('workbench.leia.ovh')).toBe(false);
-    expect(isPreviewHost('pre.workbench.leia.ovh.example.com')).toBe(false);
-    expect(isPreviewHost('pre-x.workbench.leia.ovh')).toBe(false);
-    expect(isPreviewHost('')).toBe(false);
-  });
-
-  test('is false where there is no window', () => {
-    expect(isPreviewHost()).toBe(false);
   });
 });

@@ -101,6 +101,8 @@ const conversation = (id: string, email: string, startedAt: string, extra: Recor
     { id: `${id}-m1`, text: `First message of ${id}`, isLeia: true, timestamp: "2026-11-26T10:00:00.000Z" },
     { id: `${id}-m2`, text: `Second message of ${id}`, isLeia: false, timestamp: "2026-11-26T10:10:00.000Z" },
   ],
+  // What a backend that records interaction events adds to every session.
+  eventCounts: {},
   ...extra,
 });
 
@@ -320,7 +322,6 @@ describe("Conversations — session events", () => {
 
     renderConversations();
 
-    // jsdom runs on localhost, which counts as a preview host.
     fireEvent.click(await screen.findByRole("button", { name: "Download events CSV" }));
 
     await waitFor(() => {
@@ -400,6 +401,19 @@ describe("Conversations — session events", () => {
     );
     expect(screen.getByRole("button", { name: "Download CSV" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Download events CSV" })).toBeNull();
+  });
+
+  test("offers no events or tests export where the backend records no events", async () => {
+    mockBackend({
+      conversations: [conversation("sa", "alice@example.com", "2026-11-26T10:00:00Z", { eventCounts: undefined })],
+    });
+
+    renderConversations();
+    await screen.findAllByText("alice@example.com");
+
+    expect(screen.getByRole("button", { name: "Download CSV" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Download events CSV" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Download tests CSV" })).toBeNull();
   });
 
   test("offers the tests CSV only when there is a code editor or some test run", async () => {

@@ -8,7 +8,6 @@ import {
   Typography,
 } from "@mui/material";
 import SaveOutlinedIcon from "@mui/icons-material/SaveOutlined";
-import { isPreviewHost } from "../../../lib/features";
 import type { ReplicationData } from "../types";
 
 export const DEFAULT_DATA_USAGE_CONSENT_MESSAGE =
@@ -145,15 +144,12 @@ export const DataUsageSection: React.FC<DataUsageSectionProps> = ({
           disabled={!dataUsageConsentRequired}
           onChange={(e) => setDataUsageConsentMessage(e.target.value)}
         />
-        {/* Interaction events are only recorded on the preview deployments. */}
-        {isPreviewHost() && (
-          <Typography
-            variant="caption"
-            sx={{ display: "block", color: "text.secondary", mt: 0.75 }}
-          >
-            When the activity records interaction events, the platform adds a fixed paragraph about them below this message; without consent, no clipboard or page events are recorded.
-          </Typography>
-        )}
+        <Typography
+          variant="caption"
+          sx={{ display: "block", color: "text.secondary", mt: 0.75 }}
+        >
+          When the activity records interaction events, the platform adds a fixed paragraph about them below this message; without consent, no clipboard or page events are recorded.
+        </Typography>
       </Field>
 
       <Field
