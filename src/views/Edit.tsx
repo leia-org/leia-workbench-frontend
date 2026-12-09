@@ -12,6 +12,9 @@ import type { RubricEvaluationResult } from "../components/RubricEvaluationView"
 import NotesWidget from "../widgets/NotesWidget";
 import PreviousConversationWidget from "../widgets/PreviousConversationWidget";
 import PreviousSubmittedSolutionWidget from "../widgets/PreviousSubmittedSolutionWidget";
+import { sessionEvents } from "../lib/sessionEvents";
+import { useSessionEvents } from "../hooks/useSessionEvents";
+import { dataUsageObservation, type DataUsageObservation } from "../lib/dataUsage";
 import {
   ChatBubbleLeftRightIcon,
   DocumentTextIcon,
@@ -65,6 +68,7 @@ const clearStudentSessionStorage = () => {
     "mermaid_code",
     "editor_width",
     "showReferenceSolution",
+    "eventsEnabled",
   ].forEach((key) => localStorage.removeItem(key));
 };
 
@@ -363,6 +367,12 @@ export const Edit = () => {
     availability: "chat" | "editor" | "both";
   } | null>(null);
   const [showPreviousSubmittedSolution, setShowPreviousSubmittedSolution] = useState<boolean>(false);
+  // Chat stores whether the backend records interaction events, since this
+  // view never loads the LEIA payload itself.
+  const [eventsEnabled, setEventsEnabled] = useState(false);
+  // What the consent Chat stored with the session allows: nothing while it is
+  // unanswered, the clipboard and the page only once it was accepted.
+  const [dataUsage, setDataUsage] = useState<DataUsageObservation>({ pending: false, observe: false });
   const codeRef = useRef(code);
   codeRef.current = code;
   // Load initial data from localStorage
@@ -396,9 +406,11 @@ export const Edit = () => {
     if (savedSessionId) {
       setSessionId(savedSessionId);
     }
+    setEventsEnabled(localStorage.getItem("eventsEnabled") === "true");
     const savedSession = localStorage.getItem("session");
     if (savedSession) {
       const parsedSession = JSON.parse(savedSession);
+      setDataUsage(dataUsageObservation(parsedSession));
       setStage(parsedSession.stage);
       setStagePlan(parsedSession.stagePlan);
       setSessionFinishedAt(parsedSession.finishedAt || null);
@@ -424,6 +436,12 @@ export const Edit = () => {
     }
 
   }, []);
+
+  useSessionEvents(sessionId, {
+    enabled: eventsEnabled && !dataUsage.pending && !sessionFinishedAt,
+    view: "edit",
+    observe: dataUsage.observe,
+  });
 
   useEffect(() => {
     localStorage.setItem("mermaid_code", code);
@@ -461,6 +479,8 @@ export const Edit = () => {
     submissionPendingRef.current = true;
     setSubmissionError(null);
     setLoadingEvaluation(true);
+    // Events still queued belong to the session that is about to end.
+    void sessionEvents.flush();
     try {
       const result = codeRef.current;
       const { data } = await axios.post(

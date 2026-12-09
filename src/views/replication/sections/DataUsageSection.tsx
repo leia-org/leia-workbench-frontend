@@ -144,6 +144,12 @@ export const DataUsageSection: React.FC<DataUsageSectionProps> = ({
           disabled={!dataUsageConsentRequired}
           onChange={(e) => setDataUsageConsentMessage(e.target.value)}
         />
+        <Typography
+          variant="caption"
+          sx={{ display: "block", color: "text.secondary", mt: 0.75 }}
+        >
+          When the activity records interaction events, the platform adds a fixed paragraph about them below this message; without consent, no clipboard or page events are recorded.
+        </Typography>
       </Field>
 
       <Field
