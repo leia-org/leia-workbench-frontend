@@ -403,6 +403,7 @@ const ChatSession = () => {
   const studentInfographicViewerRef =
     useRef<InfographicViewerHandle | null>(null);
   const lastLeiaMessageRef = useRef<HTMLDivElement>(null);
+  const nudgeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   // Live mirror of the widget-registered tools. handleSubmit reads it on
   // each turn without re-binding, and the tool round-trip loop uses it to
   // execute calls coming back from the model.
@@ -915,7 +916,29 @@ const ChatSession = () => {
   const showPartialRound = Boolean(
     partialRound && partialRound.turnId !== dismissedPartialTurnId,
   );
-  let nudgeTimerId:number|null=null;
+
+  const clearNudgeTimer = useCallback(() => {
+    if (nudgeTimerRef.current !== null) {
+      clearTimeout(nudgeTimerRef.current);
+      nudgeTimerRef.current = null;
+    }
+  }, []);
+
+  const showNudge = useCallback((text: string) => {
+    setNudge(text);
+    clearNudgeTimer();
+    nudgeTimerRef.current = setTimeout(() => {
+      nudgeTimerRef.current = null;
+      setNudge(null);
+    }, 15000);
+  }, [clearNudgeTimer]);
+
+  const hideNudge = useCallback(() => {
+    clearNudgeTimer();
+    setNudge(null);
+  }, [clearNudgeTimer]);
+
+  useEffect(() => () => clearNudgeTimer(), [clearNudgeTimer]);
 
   // Runs a single user turn against the backend, looping while the model
   // returns tool calls. Each call is executed via the local tools
@@ -995,9 +1018,7 @@ const ChatSession = () => {
               );
             }
             if (typeof data.nudge === "string" && data.nudge.trim()) {
-              setNudge(data.nudge.trim());
-              if(nudgeTimerId) clearTimeout(nudgeTimerId);
-              nudgeTimerId=setTimeout(()=>setNudge(null),15000);
+              showNudge(data.nudge.trim());
             }
             return;
           }
@@ -1022,9 +1043,7 @@ const ChatSession = () => {
       // it appears, not just on the final turn.
       const captureNudge = (resp: { data?: { nudge?: unknown } }) => {
         if (typeof resp.data?.nudge === "string" && resp.data.nudge.trim()) {
-          setNudge(resp.data.nudge.trim());
-          if(nudgeTimerId) clearTimeout(nudgeTimerId);
-          nudgeTimerId=setTimeout(()=>setNudge(null),15000);
+          showNudge(resp.data.nudge.trim());
         }
       };
 
@@ -1093,7 +1112,7 @@ const ChatSession = () => {
           ]
         : [];
     },
-    [buildToolsPayload, multiLeia, scrollToBottom, sessionId]
+    [buildToolsPayload, multiLeia, scrollToBottom, sessionId, showNudge]
   );
 
   const handleSubmit = async (e?: React.FormEvent) => {
@@ -1123,7 +1142,7 @@ const ChatSession = () => {
     setMessages((prev) => [...prev, newMessage]);
     setSendingMessage(true);
 
-    setNudge(null); //If student sends a message, nudge dissapears
+    hideNudge(); //If student sends a message, nudge dissapears
     // Auto-scroll disabled
     // scrollToBottom();
 
@@ -1958,11 +1977,7 @@ const ChatSession = () => {
                   <p className="text-sm text-amber-900 flex-1">{nudge}</p>
                   <button
                     type="button"
-                    onClick={() => {
-                      setNudge(null);
-                      clearTimeout(nudgeTimerId!)
-                    }
-                    }
+                    onClick={hideNudge}
                     className="text-amber-400 hover:text-amber-600 flex-shrink-0"
                     aria-label="Dismiss"
                   >
